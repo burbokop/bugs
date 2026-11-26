@@ -5,7 +5,7 @@ use crate::{
             draw_crc_chunks_simplified, draw_food_chunks, draw_food_chunks_simplified,
             rect_to_sdl2_rect,
         },
-        Camera, EnvironmentRenderModel,
+        Camera, EnvironmentRenderModel, SpeciesColoring,
     },
     EnvironmentDisplayMode, Tool, NUKE_RADIUS,
 };
@@ -46,6 +46,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
         tool_action_point: Option<Point<Float>>,
         tool_action_active: bool,
         environment_display_mode: EnvironmentDisplayMode,
+        species_coloring: Option<&SpeciesColoring>,
     ) {
         assert_eq!(
             buffer.as_bytes().len(),
@@ -199,6 +200,8 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     EnvironmentDisplayMode::Crc => {}
                     EnvironmentDisplayMode::CrcChunks => {}
                     EnvironmentDisplayMode::Optic => {}
+                    EnvironmentDisplayMode::SpeciesIncremental => {}
+                    EnvironmentDisplayMode::SpeciesClustering => {}
                 }
 
                 canvas.set_draw_color(Color::RGB(255, 183, 195));
@@ -241,6 +244,34 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                         let pp1 = p1.mul(&rotation).add(&pos);
                         let pp2 = p2.mul(&rotation).add(&pos);
 
+                        let fill_color = match species_coloring {
+                            Some(coloring) => coloring.color(&bug),
+                            None => bug.color().clone(),
+                        };
+
+                        if species_coloring.is_some_and(|c| c.is_reference(&bug)) {
+                            // Thick outline around bugs of the selected species.
+                            for k in 1..=4 {
+                                let grow = 1. + 0.12 * k as Float;
+                                let center = pp0.add(&pp1).add(&pp2).mul_n(1. / 3.);
+                                let scaled = |p: &complexible::complex_numbers::ComplexNumber| {
+                                    p.sub(&center).mul_n(grow).add(&center)
+                                };
+                                let (q0, q1, q2) = (scaled(&pp0), scaled(&pp1), scaled(&pp2));
+                                canvas
+                                    .trigon(
+                                        q0.real() as i16,
+                                        q0.imag() as i16,
+                                        q1.real() as i16,
+                                        q1.imag() as i16,
+                                        q2.real() as i16,
+                                        q2.imag() as i16,
+                                        Color::RGB(0, 0, 0),
+                                    )
+                                    .unwrap();
+                            }
+                        }
+
                         canvas
                             .filled_trigon(
                                 pp0.real() as i16,
@@ -249,7 +280,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                                 pp1.imag() as i16,
                                 pp2.real() as i16,
                                 pp2.imag() as i16,
-                                color_to_sdl2_rgba_color(bug.color()),
+                                color_to_sdl2_rgba_color(&fill_color),
                             )
                             .unwrap();
 

@@ -1,8 +1,9 @@
-use super::Camera;
+use super::{Camera, SpeciesColoring, SpeciesReference};
 use crate::Tool;
 use bugs_lib::{
     environment::Environment,
     math::{Point, Rect, Size},
+    species::Method,
     utils::Float,
 };
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
@@ -15,17 +16,22 @@ pub(crate) enum EnvironmentDisplayMode {
     FoodChunks,
     BugChunks,
     FoodAndBugChunks,
+    /// Bugs colored by how much their species differs from the selected bug's species.
+    SpeciesIncremental,
+    SpeciesClustering,
 }
 
 impl EnvironmentDisplayMode {
     pub(crate) fn prev(self) -> Self {
         match self {
-            EnvironmentDisplayMode::Optic => EnvironmentDisplayMode::FoodAndBugChunks,
+            EnvironmentDisplayMode::Optic => EnvironmentDisplayMode::SpeciesClustering,
             EnvironmentDisplayMode::Crc => EnvironmentDisplayMode::Optic,
             EnvironmentDisplayMode::CrcChunks => EnvironmentDisplayMode::Crc,
             EnvironmentDisplayMode::FoodChunks => EnvironmentDisplayMode::CrcChunks,
             EnvironmentDisplayMode::BugChunks => EnvironmentDisplayMode::FoodChunks,
             EnvironmentDisplayMode::FoodAndBugChunks => EnvironmentDisplayMode::BugChunks,
+            EnvironmentDisplayMode::SpeciesIncremental => EnvironmentDisplayMode::FoodAndBugChunks,
+            EnvironmentDisplayMode::SpeciesClustering => EnvironmentDisplayMode::SpeciesIncremental,
         }
     }
 
@@ -36,7 +42,17 @@ impl EnvironmentDisplayMode {
             EnvironmentDisplayMode::CrcChunks => EnvironmentDisplayMode::FoodChunks,
             EnvironmentDisplayMode::FoodChunks => EnvironmentDisplayMode::BugChunks,
             EnvironmentDisplayMode::BugChunks => EnvironmentDisplayMode::FoodAndBugChunks,
-            EnvironmentDisplayMode::FoodAndBugChunks => EnvironmentDisplayMode::Optic,
+            EnvironmentDisplayMode::FoodAndBugChunks => EnvironmentDisplayMode::SpeciesIncremental,
+            EnvironmentDisplayMode::SpeciesIncremental => EnvironmentDisplayMode::SpeciesClustering,
+            EnvironmentDisplayMode::SpeciesClustering => EnvironmentDisplayMode::Optic,
+        }
+    }
+
+    pub(crate) fn species_method(&self) -> Option<Method> {
+        match self {
+            EnvironmentDisplayMode::SpeciesIncremental => Some(Method::Incremental),
+            EnvironmentDisplayMode::SpeciesClustering => Some(Method::Clustering),
+            _ => None,
         }
     }
 }
@@ -56,6 +72,7 @@ pub trait EnvironmentRenderModel<T> {
         tool_action_point: Option<Point<Float>>,
         tool_action_active: bool,
         chunks_display_mode: EnvironmentDisplayMode,
+        species_coloring: Option<&SpeciesColoring>,
     );
 }
 
@@ -81,6 +98,7 @@ impl<T> EnvironmentRenderer<T> {
         tool_action_point: Option<Point<Float>>,
         tool_action_active: bool,
         environment_display_mode: EnvironmentDisplayMode,
+        species_reference: Option<&SpeciesReference>,
         mut requested_canvas_width: u32,
         mut requested_canvas_height: u32,
         quality_deterioration: u32,
@@ -105,6 +123,10 @@ impl<T> EnvironmentRenderer<T> {
         )
             .into();
 
+        let species_coloring = environment_display_mode
+            .species_method()
+            .map(|method| SpeciesColoring::new(environment, method, species_reference));
+
         self.model.render(
             &mut self.buffer,
             view_port_rect,
@@ -115,6 +137,7 @@ impl<T> EnvironmentRenderer<T> {
             tool_action_point,
             tool_action_active,
             environment_display_mode,
+            species_coloring.as_ref(),
         );
 
         Image::from_rgba8(self.buffer.clone())

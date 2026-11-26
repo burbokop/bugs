@@ -12,7 +12,9 @@ use clap::Parser;
 use rand::Rng;
 use render::sdl::{SdlBrainRenderModel, SdlEnvironmentRenderModel};
 use render::vulkan::{VulkanBrainRenderModel, VulkanEnvironmentRenderModel};
-use render::{BrainRenderer, Camera, EnvironmentDisplayMode, EnvironmentRenderer};
+use render::{
+    BrainRenderer, Camera, EnvironmentDisplayMode, EnvironmentRenderer, SpeciesReference,
+};
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, Timer, TimerMode};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -78,6 +80,21 @@ struct State {
     desired_tps: Float,
     quality_deterioration: u32,
     show_phylogeny: bool,
+    /// Species of the selected bug, used by species display modes. Outlives the bug.
+    species_reference: Option<SpeciesReference>,
+}
+
+impl State {
+    /// Follows the selected bug while it is alive (its species can change when a species splits).
+    fn refresh_species_reference(&mut self) {
+        if let Some(reference) = self
+            .selected_bug_id
+            .and_then(|id| self.environment.find_bug_by_id(id))
+            .map(|bug| SpeciesReference::of(&bug))
+        {
+            self.species_reference = Some(reference);
+        }
+    }
 }
 
 #[derive(Parser)]
@@ -190,6 +207,7 @@ pub fn main() -> Result<(), PlatformError> {
         quality_deterioration: 1,
         display_crc: false,
         show_phylogeny: false,
+        species_reference: None,
     }));
 
     let (ctrl_c_tx, ctrl_c_rx) = std::sync::mpsc::channel();
@@ -230,6 +248,7 @@ pub fn main() -> Result<(), PlatformError> {
 
                     let time_speed = state.time_speed;
                     state.environment.proceed(dt.mul_f64(time_speed));
+                    state.refresh_species_reference();
                     state.tps = 1. / dt.as_secs_f64();
                 } else {
                     state.tps = 0.;
@@ -296,6 +315,10 @@ pub fn main() -> Result<(), PlatformError> {
                         } else {
                             None
                         };
+                        if state.selected_bug_id.is_none() {
+                            state.species_reference = None;
+                        }
+                        state.refresh_species_reference();
                     }
                     state.tool_action_active = false
                 } else {
@@ -496,6 +519,7 @@ pub fn main() -> Result<(), PlatformError> {
                         state.tool_action_point,
                         state.tool_action_active,
                         state.environment_display_mode.clone(),
+                        state.species_reference.as_ref(),
                         env_canvas_width,
                         env_canvas_height,
                         state.quality_deterioration,
@@ -520,6 +544,7 @@ pub fn main() -> Result<(), PlatformError> {
                 window.set_desired_fps(desired_fps as f32);
                 window.set_desired_tps(state.desired_tps as f32);
                 window.set_quality_deterioration(state.quality_deterioration as i32);
+                window.set_display_mode(format!("{:?}", state.environment_display_mode).into());
 
                 window.set_active_tool(state.active_tool.into());
 

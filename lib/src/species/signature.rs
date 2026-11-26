@@ -106,6 +106,37 @@ impl Signature {
 
     /// Phenotypic distance. Each of the three parts (behaviour, body traits, color)
     /// contributes its mean squared difference, so none of them dominates just by having more values.
+    /// Average signature of a group (e.g. the centroid of a species).
+    /// Colors are averaged on a circle, like they are compared. `None` for an empty group.
+    pub fn mean<'a>(signatures: impl IntoIterator<Item = &'a Signature>) -> Option<Signature> {
+        let color_start = BEHAVIOUR_LEN + LOG_TRAITS_LEN;
+        let mut sums = vec![0.; SIGNATURE_LEN];
+        let mut color_sin_cos = [(0., 0.); COLOR_LEN];
+        let mut count = 0usize;
+        for s in signatures {
+            for i in 0..color_start {
+                sums[i] += s.values[i];
+            }
+            for (k, (sin, cos)) in color_sin_cos.iter_mut().enumerate() {
+                let angle = s.values[color_start + k] * std::f64::consts::TAU;
+                *sin += angle.sin();
+                *cos += angle.cos();
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        for v in &mut sums[..color_start] {
+            *v /= count as Float;
+        }
+        for (k, (sin, cos)) in color_sin_cos.iter().enumerate() {
+            sums[color_start + k] =
+                sin.atan2(*cos).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+        }
+        Some(Self { values: sums })
+    }
+
     pub fn distance(&self, other: &Self) -> Float {
         let (a, b) = (&self.values, &other.values);
         let mean_sq = |range: std::ops::Range<usize>, diff: &dyn Fn(Float, Float) -> Float| {
@@ -121,5 +152,27 @@ impl Signature {
         let traits = mean_sq(BEHAVIOUR_LEN..BEHAVIOUR_LEN + LOG_TRAITS_LEN, &linear);
         let color = mean_sq(BEHAVIOUR_LEN + LOG_TRAITS_LEN..SIGNATURE_LEN, &circular);
         (behaviour + traits + color).sqrt()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signature(behaviour: Float, color: Float) -> Signature {
+        let mut values = vec![behaviour; SIGNATURE_LEN];
+        for v in &mut values[BEHAVIOUR_LEN + LOG_TRAITS_LEN..] {
+            *v = color;
+        }
+        Signature { values }
+    }
+
+    #[test]
+    fn mean_is_linear_for_behaviour_and_circular_for_color() {
+        let mean = Signature::mean([&signature(0.2, 0.95), &signature(0.4, 0.05)]).unwrap();
+        assert!((mean.values[0] - 0.3).abs() < 1e-9);
+        let color = mean.values[SIGNATURE_LEN - 1];
+        assert!(color < 1e-9 || color > 1. - 1e-9, "{color}");
+        assert!(Signature::mean([]).is_none());
     }
 }

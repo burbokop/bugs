@@ -142,6 +142,7 @@ export component MainWindow inherits Window {
     in property <DisplayTool> active-tool;
     in property <int> quality_deterioration;
     in property <bool> show-phylogeny;
+    in property <string> display-mode;
     in property <TreeInfo> incremental-tree;
     in property <TreeInfo> clustering-tree;
     in property <string> selected-bug-species;
@@ -495,6 +496,10 @@ export component MainWindow inherits Window {
 
                 Text {
                     text: "qd: \{root.quality_deterioration}";
+                }
+
+                Text {
+                    text: "mode (F1): \{root.display-mode}";
                 }
 
                 Empty {}

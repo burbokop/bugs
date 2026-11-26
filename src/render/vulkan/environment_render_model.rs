@@ -9,7 +9,7 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 
 use crate::{
     app_utils::color_to_slint_rgba8_color,
-    render::{Camera, EnvironmentRenderModel},
+    render::{Camera, EnvironmentRenderModel, SpeciesColoring},
     EnvironmentDisplayMode, Tool,
 };
 
@@ -343,6 +343,7 @@ impl<T> EnvironmentRenderModel<T> for VulkanEnvironmentRenderModel {
         tool_action_point: Option<Point<Float>>,
         tool_action_active: bool,
         environment_display_mode: EnvironmentDisplayMode,
+        _species_coloring: Option<&SpeciesColoring>,
     ) {
         let background_color = Color::from_rgb24(211, 250, 199);
 
