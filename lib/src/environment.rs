@@ -42,7 +42,7 @@ impl Food {
     }
 
     pub fn radius(&self) -> NoNeg<Float> {
-        (self.energy / noneg_float(PI)).sqrt() * noneg_float(10.)
+        (self.energy / noneg_float(PI)).sqrt() * noneg_float(5.)
     }
 
     pub(crate) fn energy_mut(&mut self) -> &mut NoNeg<Float> {
