@@ -24,6 +24,9 @@ pub struct Species<T> {
     /// Number of individuals that ever belonged to the species
     /// (born into it or moved into it when it split off its parent).
     total_members: usize,
+    /// Species the founder belonged to in the other speciation method when this one was founded.
+    #[serde(default)]
+    counterpart_at_founding: Option<SpeciesId>,
 }
 
 impl<T> Species<T> {
@@ -69,6 +72,11 @@ impl<T> Species<T> {
 
     pub fn total_members(&self) -> usize {
         self.total_members
+    }
+
+    /// Species the founder belonged to in the other speciation method when this one was founded.
+    pub fn counterpart_at_founding(&self) -> Option<SpeciesId> {
+        self.counterpart_at_founding
     }
 }
 
@@ -147,9 +155,16 @@ impl<T> SpeciesRegistry<T> {
                 population: 0,
                 peak_population: 0,
                 total_members: 0,
+                counterpart_at_founding: None,
             },
         );
         id
+    }
+
+    pub(crate) fn set_counterpart_at_founding(&mut self, id: SpeciesId, counterpart: SpeciesId) {
+        if let Some(s) = self.species.get_mut(&id) {
+            s.counterpart_at_founding = Some(counterpart);
+        }
     }
 
     pub(crate) fn register_birth(&mut self, id: SpeciesId) {

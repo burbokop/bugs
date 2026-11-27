@@ -12,7 +12,7 @@ use crate::{
     food_source::{FoodSource, FoodSourceShape},
     math::{noneg_float, Angle, DeltaAngle, NoNeg, Point, Rect},
     range::Range,
-    species::{Member as _, Speciation, SpeciesTags},
+    species::{Correspondence, Member as _, Method, Speciation, SpeciesId, SpeciesTags},
     time_point::TimePoint,
     utils::Float,
 };
@@ -701,6 +701,13 @@ impl<T> Environment<T> {
         &self.speciation
     }
 
+    /// Species of the other speciation method matching species `id` of `method`
+    /// (see [`Speciation::corresponding`]).
+    pub fn corresponding_species(&self, method: Method, id: SpeciesId) -> Option<Correspondence> {
+        self.speciation
+            .corresponding(method, id, self.bugs().map(|b| b.species()))
+    }
+
     pub fn food_chunks<'a>(&'a self) -> impl Iterator<Item = (ChunkIndex, &'a [Food])> + 'a {
         self.food.chunks()
     }
@@ -855,7 +862,7 @@ mod tests {
     use super::*;
     use crate::{
         env_presets,
-        species::{Method, SpeciesId},
+        species::{CorrespondenceBasis, Method, SpeciesId},
         time_point::StaticTimePoint,
     };
 
@@ -902,6 +909,26 @@ mod tests {
         }
         assert_species_in_sync(&env);
         assert!(env.bugs_count() > 0);
+
+        for method in [Method::Incremental, Method::Clustering] {
+            for species in env.speciation().registry(method).iter() {
+                let c = env.corresponding_species(method, species.id());
+                let other = env.speciation().registry(method.other());
+                match c.map(|c| c.basis) {
+                    Some(CorrespondenceBasis::LivingMembers { shared, total }) => {
+                        assert!(!species.is_extinct());
+                        assert_eq!(total, species.population());
+                        assert!(shared > 0 && shared <= total);
+                    }
+                    Some(CorrespondenceBasis::Founder) => assert!(species.is_extinct()),
+                    None => panic!("{method:?} #{} has no correspondence", species.id()),
+                }
+                // A living species always maps to a living species.
+                if !species.is_extinct() {
+                    assert!(!other.get(c.unwrap().species).unwrap().is_extinct());
+                }
+            }
+        }
         for method in [Method::Incremental, Method::Clustering] {
             assert!(
                 env.speciation().registry(method).ever_existed() > 3,
