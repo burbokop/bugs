@@ -270,7 +270,7 @@ impl<T> Bug<T> {
     }
 
     pub fn energy_capacity(&self) -> NoNeg<Float> {
-        capacity::energy_capacity(self.size)
+        capacity::energy_capacity(self.size())
     }
 
     pub fn baby_charge_level(&self) -> NoNeg<Float> {
@@ -293,7 +293,7 @@ impl<T> Bug<T> {
     }
 
     pub fn baby_charge_capacity(&self) -> NoNeg<Float> {
-        capacity::baby_charge_capacity(self.size, self.baby_charge_capacity_per_size)
+        capacity::baby_charge_capacity(self.size(), self.baby_charge_capacity_per_size)
     }
 
     pub fn heat_level(&self) -> NoNeg<Float> {
@@ -301,7 +301,7 @@ impl<T> Bug<T> {
     }
 
     pub fn heat_capacity(&self) -> NoNeg<Float> {
-        capacity::heat_capacity(self.size)
+        capacity::heat_capacity(self.size())
     }
 
     pub fn vision_range(&self) -> NoNeg<Float> {
@@ -313,7 +313,7 @@ impl<T> Bug<T> {
     }
 
     pub fn eat_range(&self) -> NoNeg<Float> {
-        self.size * EAT_FOOD_MAX_PROXIMITY
+        self.size() * EAT_FOOD_MAX_PROXIMITY
     }
 
     pub(crate) fn give_birth(
@@ -661,7 +661,7 @@ impl<T> Bug<T> {
                 if nearest_food.brain_input.dst
                     < EAT_FOOD_MAX_PROXIMITY * self.size() + nearest_food.food.radius()
                 {
-                    let eat_rate = noneg_float(0.1) * self.size;
+                    let eat_rate = noneg_float(0.1) * self.size();
                     requests.push(EnvironmentRequest::TransferEnergyFromFoodToBug {
                         food_id: nearest_food.food.id(),
                         delta_energy: NoNeg::wrap(dt.as_secs_f64()).unwrap() * eat_rate,

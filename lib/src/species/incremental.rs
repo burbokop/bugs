@@ -39,6 +39,10 @@ impl<T> IncrementalSpeciation<T> {
         &self.registry
     }
 
+    pub(crate) fn registry_mut(&mut self) -> &mut SpeciesRegistry<T> {
+        &mut self.registry
+    }
+
     pub(crate) fn found_lineage(
         &mut self,
         signature: &Signature,

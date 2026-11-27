@@ -71,6 +71,10 @@ impl<T> ClusteringSpeciation<T> {
         &self.registry
     }
 
+    pub(crate) fn registry_mut(&mut self) -> &mut SpeciesRegistry<T> {
+        &mut self.registry
+    }
+
     pub(crate) fn found_lineage(&mut self, color: &Color, now: T) -> SpeciesId {
         self.registry.found(None, color.clone(), now)
     }
@@ -115,6 +119,15 @@ impl<T> ClusteringSpeciation<T> {
             for cluster in clusters.into_iter().skip(1) {
                 let color = members[cluster[0]].color().clone();
                 let child = self.registry.found(Some(species), color, now.clone());
+                let mut incremental: BTreeMap<SpeciesId, usize> = Default::default();
+                for &i in &cluster {
+                    *incremental
+                        .entry(members[i].species().incremental)
+                        .or_default() += 1;
+                }
+                if let Some((&main, _)) = incremental.iter().max_by_key(|(_, n)| **n) {
+                    self.registry.set_counterpart_at_founding(child, main);
+                }
                 self.registry
                     .transfer(species, child, cluster.len(), now.clone());
                 for i in cluster {

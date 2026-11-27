@@ -5,7 +5,7 @@ use bugs_lib::color::Color;
 use bugs_lib::env_presets;
 use bugs_lib::environment::SeededEnvironment;
 use bugs_lib::math::{noneg_float, Angle, LerpIntegrator, NoNeg, Point};
-use bugs_lib::species::Method;
+use bugs_lib::species::{Method, SpeciesId, TreeFilter};
 use bugs_lib::time_point::{StaticTimePoint, TimePoint as _};
 use bugs_lib::utils::{pretty_duration, Float};
 use clap::Parser;
@@ -16,7 +16,7 @@ use render::{
     BrainRenderer, Camera, EnvironmentDisplayMode, EnvironmentRenderer, SpeciesReference,
 };
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, Timer, TimerMode};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -80,17 +80,85 @@ struct State {
     desired_tps: Float,
     quality_deterioration: u32,
     show_phylogeny: bool,
+    phylogeny_filter: TreeFilter,
     /// Species of the selected bug, used by species display modes. Outlives the bug.
     species_reference: Option<SpeciesReference>,
+    /// Species shown in each row of each phylogenetic tree (indexed like [`TREE_METHODS`]).
+    tree_rows: RefCell<[Vec<SpeciesId>; 2]>,
+    /// Rebuild trees on the next frame instead of waiting for the periodic update.
+    trees_outdated: Cell<bool>,
+    /// Bug the camera was last moved to from a tree (method, species, bug id),
+    /// so that clicking the same species again moves to its next member.
+    last_jump: Option<(Method, SpeciesId, usize)>,
 }
+
+/// Centers the camera on a living member of the species and selects it. Repeated calls for the
+/// same species go through its members one by one; the first one is the member nearest to the
+/// center of the view. Deselects the bug if the species has no living members.
+fn jump_to_member(
+    state: &mut State,
+    method: Method,
+    species: SpeciesId,
+    canvas_size: (Float, Float),
+) {
+    let view_center = Point::from((canvas_size.0 / 2., canvas_size.1 / 2.));
+    let members: Vec<(usize, Point<Float>)> = state
+        .environment
+        .bugs()
+        .filter(|b| b.species().get(method) == species)
+        .map(|b| (b.id(), b.position()))
+        .collect();
+
+    let target = match state.last_jump {
+        Some((m, s, last)) if m == method && s == species => members
+            .iter()
+            .filter(|(id, _)| *id > last)
+            .min_by_key(|(id, _)| *id)
+            .or_else(|| members.iter().min_by_key(|(id, _)| *id)),
+        _ => {
+            let world_center = &(!&state.camera.transformation()).unwrap() * &view_center;
+            members.iter().min_by(|a, b| {
+                (a.1 - world_center)
+                    .len()
+                    .total_cmp(&(b.1 - world_center).len())
+            })
+        }
+    }
+    .copied();
+
+    match target {
+        Some((bug_id, position)) => {
+            if canvas_size.0 > 0. && canvas_size.1 > 0. {
+                let on_screen = &state.camera.transformation() * &position;
+                state.camera.add_translation(view_center - on_screen);
+            }
+            state.selected_bug_id = Some(bug_id);
+            state.last_jump = Some((method, species, bug_id));
+        }
+        None => {
+            state.selected_bug_id = None;
+            state.last_jump = None;
+        }
+    }
+}
+
+/// Methods of the phylogenetic trees in the order they are shown.
+const TREE_METHODS: [Method; 2] = [Method::Incremental, Method::Clustering];
 
 impl State {
     /// Follows the selected bug while it is alive (its species can change when a species splits).
+    /// A species picked in a tree stays the reference even while one of its bugs is selected.
     fn refresh_species_reference(&mut self) {
+        if matches!(
+            self.species_reference,
+            Some(SpeciesReference::Species { .. })
+        ) {
+            return;
+        }
         if let Some(reference) = self
             .selected_bug_id
             .and_then(|id| self.environment.find_bug_by_id(id))
-            .map(|bug| SpeciesReference::of(&bug))
+            .map(|bug| SpeciesReference::of_bug(&bug))
         {
             self.species_reference = Some(reference);
         }
@@ -207,7 +275,11 @@ pub fn main() -> Result<(), PlatformError> {
         quality_deterioration: 1,
         display_crc: false,
         show_phylogeny: false,
+        phylogeny_filter: TreeFilter::All,
         species_reference: None,
+        tree_rows: Default::default(),
+        trees_outdated: Cell::new(false),
+        last_jump: None,
     }));
 
     let (ctrl_c_tx, ctrl_c_rx) = std::sync::mpsc::channel();
@@ -315,10 +387,11 @@ pub fn main() -> Result<(), PlatformError> {
                         } else {
                             None
                         };
-                        if state.selected_bug_id.is_none() {
-                            state.species_reference = None;
-                        }
+                        // Clicking in the world selects a bug (and its species) or nothing.
+                        state.species_reference = None;
+                        state.last_jump = None;
                         state.refresh_species_reference();
+                        state.trees_outdated.set(true);
                     }
                     state.tool_action_active = false
                 } else {
@@ -549,26 +622,36 @@ pub fn main() -> Result<(), PlatformError> {
                 window.set_active_tool(state.active_tool.into());
 
                 window.set_show_phylogeny(state.show_phylogeny);
+                window.set_phylogeny_alive_only(state.phylogeny_filter == TreeFilter::AliveOnly);
                 // Trees change slowly, no need to rebuild them every frame.
                 if state.show_phylogeny
-                    && last_phylogeny_update.is_none_or(|t| now - t > Duration::from_millis(250))
+                    && (state.trees_outdated.take()
+                        || last_phylogeny_update
+                            .is_none_or(|t| now - t > Duration::from_millis(250)))
                 {
                     last_phylogeny_update = Some(now);
-                    let selected_species = state
-                        .selected_bug_id
-                        .and_then(|id| state.environment.find_bug_by_id(id))
-                        .map(|bug| bug.species());
-                    let tree = |method| {
-                        phylogeny_view::tree_info(
+                    let mut tree_rows = state.tree_rows.borrow_mut();
+                    for (i, method) in TREE_METHODS.into_iter().enumerate() {
+                        let (selected, note) = phylogeny_view::tree_selection(
+                            &state.environment,
+                            state.species_reference.as_ref(),
+                            method,
+                        );
+                        let tree = phylogeny_view::tree(
                             state.environment.speciation(),
                             method,
                             state.environment.creation_time(),
                             state.environment.now(),
-                            selected_species.map(|tags| tags.get(method)),
-                        )
-                    };
-                    window.set_incremental_tree(tree(Method::Incremental));
-                    window.set_clustering_tree(tree(Method::Clustering));
+                            state.phylogeny_filter,
+                            selected,
+                            note,
+                        );
+                        tree_rows[i] = tree.rows;
+                        match method {
+                            Method::Incremental => window.set_incremental_tree(tree.info),
+                            Method::Clustering => window.set_clustering_tree(tree.info),
+                        }
+                    }
                 } else if !state.show_phylogeny {
                     last_phylogeny_update = None;
                 }
@@ -728,6 +811,51 @@ pub fn main() -> Result<(), PlatformError> {
                 .unwrap();
                 CloseRequestResponse::HideWindow
             });
+    }
+
+    {
+        let weak_state = Rc::downgrade(&state);
+        main_window.on_phylogeny_alive_only_toggled(move |alive_only| {
+            let state = weak_state.upgrade().unwrap();
+            let mut state = state.try_borrow_mut().unwrap();
+            state.phylogeny_filter = if alive_only {
+                TreeFilter::AliveOnly
+            } else {
+                TreeFilter::All
+            };
+            state.trees_outdated.set(true);
+        });
+    }
+
+    {
+        let weak_state = Rc::downgrade(&state);
+        let weak_window = main_window.as_weak();
+        main_window.on_tree_clicked(move |tree_index, _x, y| {
+            let window = weak_window.upgrade().unwrap();
+            let state = weak_state.upgrade().unwrap();
+            let mut state = state.try_borrow_mut().unwrap();
+            let Some(method) = TREE_METHODS.get(tree_index as usize).copied() else {
+                return;
+            };
+            let species = {
+                let tree_rows = state.tree_rows.borrow();
+                let rows = &tree_rows[tree_index as usize];
+                let row = (y * rows.len() as f32).floor();
+                (row >= 0.)
+                    .then(|| rows.get(row as usize).copied())
+                    .flatten()
+            };
+            if let Some(id) = species {
+                // Picking a species replaces the selected bug as the reference.
+                state.species_reference = Some(SpeciesReference::Species { method, id });
+                state.trees_outdated.set(true);
+                let canvas_size = (
+                    window.get_requested_env_canvas_width() as Float,
+                    window.get_requested_env_canvas_height() as Float,
+                );
+                jump_to_member(&mut state, method, id, canvas_size);
+            }
+        });
     }
 
     main_window.on_inv_color(|color| {

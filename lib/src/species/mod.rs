@@ -18,7 +18,7 @@ mod layout;
 mod registry;
 mod signature;
 
-use std::{ops::DerefMut, time::Duration};
+use std::{collections::BTreeMap, ops::DerefMut, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +26,7 @@ use crate::{color::Color, time_point::TimePoint, utils::Float};
 use clustering::ClusteringSpeciation;
 use incremental::IncrementalSpeciation;
 
-pub use layout::{TreeLayout, TreeNode};
+pub use layout::{TreeFilter, TreeLayout, TreeNode};
 pub use registry::{Species, SpeciesId, SpeciesRegistry};
 pub use signature::Signature;
 pub(crate) use signature::Traits;
@@ -51,6 +51,30 @@ pub enum Method {
 pub struct SpeciesTags {
     pub incremental: SpeciesId,
     pub clustering: SpeciesId,
+}
+
+impl Method {
+    pub fn other(self) -> Self {
+        match self {
+            Method::Incremental => Method::Clustering,
+            Method::Clustering => Method::Incremental,
+        }
+    }
+}
+
+/// Species of the other method that matches a species.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Correspondence {
+    pub species: SpeciesId,
+    pub basis: CorrespondenceBasis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CorrespondenceBasis {
+    /// `shared` of the species' `total` living members belong to the corresponding species.
+    LivingMembers { shared: usize, total: usize },
+    /// The species has no living members: the species its founder belonged to is used.
+    Founder,
 }
 
 impl SpeciesTags {
@@ -116,7 +140,42 @@ impl<T> Speciation<T> {
             ),
             clustering: self.clustering.found_lineage(founder.color(), now.clone()),
         };
+        self.incremental
+            .registry_mut()
+            .set_counterpart_at_founding(tags.incremental, tags.clustering);
+        self.clustering
+            .registry_mut()
+            .set_counterpart_at_founding(tags.clustering, tags.incremental);
         founder.set_species(tags);
+    }
+
+    /// Species of the other method matching species `id` of `method`: the one most of its living
+    /// members belong to, or, if it has none, the one its founder belonged to.
+    /// `living` are the species tags of all living individuals.
+    pub fn corresponding(
+        &self,
+        method: Method,
+        id: SpeciesId,
+        living: impl IntoIterator<Item = SpeciesTags>,
+    ) -> Option<Correspondence> {
+        let other = method.other();
+        let mut counts: BTreeMap<SpeciesId, usize> = Default::default();
+        for tags in living {
+            if tags.get(method) == id {
+                *counts.entry(tags.get(other)).or_default() += 1;
+            }
+        }
+        let total: usize = counts.values().sum();
+        match counts.into_iter().max_by_key(|(_, n)| *n) {
+            Some((species, shared)) => Some(Correspondence {
+                species,
+                basis: CorrespondenceBasis::LivingMembers { shared, total },
+            }),
+            None => Some(Correspondence {
+                species: self.registry(method).get(id)?.counterpart_at_founding()?,
+                basis: CorrespondenceBasis::Founder,
+            }),
+        }
     }
 
     /// Decides the species of offspring with the given signature and color.
@@ -131,13 +190,20 @@ impl<T> Speciation<T> {
     where
         T: Clone,
     {
+        let incremental =
+            self.incremental
+                .classify_offspring(parent.incremental, signature, color, now.clone());
+        let registry = self.incremental.registry_mut();
+        if incremental != parent.incremental
+            && registry
+                .get(incremental)
+                .is_some_and(|s| s.counterpart_at_founding().is_none())
+        {
+            // Just founded: the newborn stays in its parent's clustering species.
+            registry.set_counterpart_at_founding(incremental, parent.clustering);
+        }
         SpeciesTags {
-            incremental: self.incremental.classify_offspring(
-                parent.incremental,
-                signature,
-                color,
-                now.clone(),
-            ),
+            incremental,
             clustering: parent.clustering,
         }
     }

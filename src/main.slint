@@ -1,4 +1,4 @@
-import { Slider, GroupBox, HorizontalBox, VerticalBox, GridBox, Button } from "std-widgets.slint";
+import { Slider, GroupBox, HorizontalBox, VerticalBox, GridBox, Button, CheckBox } from "std-widgets.slint";
 
 export struct BugBrainInput {
     rotation: angle,
@@ -55,7 +55,11 @@ export struct TreeBar {
     w: float,
     h: float,
     color: color,
-    highlighted: bool,
+    /// 0 - none, 1 - ancestor of the selected species (or the path to it), 2 - selected species
+    highlight: int,
+    label: string,
+    /// Height of a tree row (bars can be thinner than their row).
+    row-h: float,
 }
 
 export struct TreeInfo {
@@ -66,8 +70,45 @@ export struct TreeInfo {
 
 component Empty {}
 
+/// Zoomable view of a phylogenetic tree.
+/// Wheel - zoom (shift: time only, ctrl: rows only), drag - pan, double click - reset,
+/// click - select the species of the clicked row.
 component TreeView inherits VerticalLayout {
     in property <TreeInfo> tree;
+    /// Clicked point in tree coordinates (0..1), independent of zoom.
+    callback clicked(float, float);
+
+    property <float> zoom-x: 1;
+    property <float> zoom-y: 1;
+    /// Tree coordinate shown at the left / top edge.
+    property <float> pan-x: 0;
+    property <float> pan-y: 0;
+
+    property <length> press-x;
+    property <length> press-y;
+    property <float> press-pan-x;
+    property <float> press-pan-y;
+    property <bool> dragged;
+
+    pure function clamp-zoom(z: float) -> float {
+        return max(1, min(2000, z));
+    }
+
+    pure function clamp-pan(pan: float, zoom: float) -> float {
+        return max(0, min(1 - 1 / zoom, pan));
+    }
+
+    /// Zooms by the given factors keeping the tree point under (mx, my) in place.
+    function zoom-at(mx: length, my: length, fx: float, fy: float) {
+        let zx = clamp-zoom(self.zoom-x * fx);
+        let zy = clamp-zoom(self.zoom-y * fy);
+        let ux = mx / area.width / self.zoom-x + self.pan-x;
+        let uy = my / area.height / self.zoom-y + self.pan-y;
+        self.pan-x = clamp-pan(ux - mx / area.width / zx, zx);
+        self.pan-y = clamp-pan(uy - my / area.height / zy, zy);
+        self.zoom-x = zx;
+        self.zoom-y = zy;
+    }
 
     spacing: 2px;
 
@@ -83,20 +124,92 @@ component TreeView inherits VerticalLayout {
         text: root.tree.summary;
     }
 
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+
+        Rectangle {
+            width: 18px;
+            height: 7px;
+            y: (parent.height - self.height) / 2;
+            background: #333333;
+        }
+
+        Text {
+            font-size: FontSizes.body;
+            text: "alive";
+        }
+
+        Rectangle {
+            width: 18px;
+            height: 2px;
+            y: (parent.height - self.height) / 2;
+            background: #33333399;
+        }
+
+        Text {
+            font-size: FontSizes.body;
+            text: "extinct";
+        }
+
+        Rectangle {
+            width: 14px;
+            height: 9px;
+            y: (parent.height - self.height) / 2;
+            border-width: 2px;
+            border-color: #e00000;
+        }
+
+        Text {
+            font-size: FontSizes.body;
+            text: "selected";
+        }
+
+        Rectangle {
+            width: 14px;
+            height: 9px;
+            y: (parent.height - self.height) / 2;
+            border-width: 2px;
+            border-color: #ff6a00;
+        }
+
+        Text {
+            font-size: FontSizes.body;
+            text: "ancestors";
+        }
+
+        Text {
+            font-size: FontSizes.body;
+            color: #888888;
+            text: "· bar color: founder's color";
+        }
+    }
+
     area := Rectangle {
         vertical-stretch: 1;
         background: #f4f4f4;
         clip: true;
 
         for bar in root.tree.bars: Rectangle {
-            x: bar.x * area.width;
-            y: bar.y * area.height;
-            width: max(1px, bar.w * area.width);
-            height: max(1px, bar.h * area.height);
+            x: (bar.x - root.pan-x) * root.zoom-x * area.width;
+            y: (bar.y - root.pan-y) * root.zoom-y * area.height;
+            width: max(bar.highlight > 0 ? 2px : 1px, bar.w * root.zoom-x * area.width);
+            height: max(1px, bar.h * root.zoom-y * area.height);
             background: bar.color;
-            // selected bug's species and its ancestors
-            border-width: bar.highlighted ? 1px : 0px;
-            border-color: #ff6a00;
+            border-width: bar.highlight == 2 ? 3px : bar.highlight == 1 && bar.label != "" ? 2px : 0px;
+            border-color: bar.highlight == 2 ? #e00000 : #ff6a00;
+
+            if bar.label != "" && bar.row-h * root.zoom-y * area.height >= 12px: Text {
+                x: max(2px, -parent.x + 2px);
+                height: bar.row-h * root.zoom-y * area.height;
+                // centered on the bar, which can be thinner than the row
+                y: (parent.height - self.height) / 2;
+                vertical-alignment: center;
+                font-size: min(FontSizes.body, self.height * 0.6);
+                font-weight: bar.highlight == 2 ? 700 : 400;
+                color: #000000;
+                text: bar.label;
+            }
         }
 
         Text {
@@ -104,7 +217,55 @@ component TreeView inherits VerticalLayout {
             y: parent.height - self.height - 2px;
             font-size: FontSizes.body;
             color: #888888;
-            text: "time →";
+            text: "time →   wheel: zoom (shift: time, ctrl: rows) · drag: pan · double click: reset · click: select, again: next member";
+        }
+
+        TouchArea {
+            mouse-cursor: self.pressed && root.dragged ? MouseCursor.grabbing : MouseCursor.default;
+
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down) {
+                    root.press-x = self.mouse-x;
+                    root.press-y = self.mouse-y;
+                    root.press-pan-x = root.pan-x;
+                    root.press-pan-y = root.pan-y;
+                    root.dragged = false;
+                }
+            }
+
+            moved => {
+                if (self.pressed) {
+                    if (abs(self.mouse-x - root.press-x) + abs(self.mouse-y - root.press-y) > 3px) {
+                        root.dragged = true;
+                    }
+                    root.pan-x = root.clamp-pan(root.press-pan-x - (self.mouse-x - root.press-x) / area.width / root.zoom-x, root.zoom-x);
+                    root.pan-y = root.clamp-pan(root.press-pan-y - (self.mouse-y - root.press-y) / area.height / root.zoom-y, root.zoom-y);
+                }
+            }
+
+            clicked => {
+                if (!root.dragged) {
+                    root.clicked(self.mouse-x / area.width / root.zoom-x + root.pan-x, self.mouse-y / area.height / root.zoom-y + root.pan-y);
+                }
+            }
+
+            double-clicked => {
+                root.zoom-x = 1;
+                root.zoom-y = 1;
+                root.pan-x = 0;
+                root.pan-y = 0;
+            }
+
+            scroll-event(event) => {
+                // Shift+wheel is reported as horizontal scrolling on some platforms.
+                let delta = event.delta-y != 0 ? event.delta-y : event.delta-x;
+                if (delta == 0) {
+                    return reject;
+                }
+                let f = delta > 0 ? 1.25 : 0.8;
+                root.zoom-at(self.mouse-x, self.mouse-y, event.modifiers.control ? 1 : f, event.modifiers.shift ? 1 : f);
+                accept
+            }
         }
     }
 }
@@ -142,6 +303,7 @@ export component MainWindow inherits Window {
     in property <DisplayTool> active-tool;
     in property <int> quality_deterioration;
     in property <bool> show-phylogeny;
+    in property <bool> phylogeny-alive-only;
     in property <string> display-mode;
     in property <TreeInfo> incremental-tree;
     in property <TreeInfo> clustering-tree;
@@ -161,6 +323,10 @@ export component MainWindow inherits Window {
     pure callback tool-clicked(DisplayTool);
 
     pure callback inv-color(color) -> color;
+    /// A row of a phylogenetic tree was clicked: tree index (0 - incremental, 1 - clustering),
+    /// point in tree coordinates (0..1).
+    callback tree-clicked(int, float, float);
+    callback phylogeny-alive-only-toggled(bool);
 
     public function init_focus() {
         focus-scope.focus()
@@ -526,17 +692,38 @@ export component MainWindow inherits Window {
                     padding: 4px;
                     spacing: 6px;
 
-                    Text {
-                        font-size: FontSizes.header;
-                        text: "Phylogeny (T to close)";
+                    HorizontalLayout {
+                        spacing: 12px;
+
+                        Text {
+                            font-size: FontSizes.header;
+                            vertical-alignment: center;
+                            text: "Phylogeny (T to close)";
+                        }
+
+                        CheckBox {
+                            text: "alive species only";
+                            checked: root.phylogeny-alive-only;
+                            toggled => {
+                                root.phylogeny-alive-only-toggled(self.checked);
+                                // Give keyboard focus back to the simulation controls.
+                                focus-scope.focus();
+                            }
+                        }
                     }
 
                     TreeView {
                         tree: root.incremental-tree;
+                        clicked(x, y) => {
+                            root.tree-clicked(0, x, y);
+                        }
                     }
 
                     TreeView {
                         tree: root.clustering-tree;
+                        clicked(x, y) => {
+                            root.tree-clicked(1, x, y);
+                        }
                     }
                 }
             }
