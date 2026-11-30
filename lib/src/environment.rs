@@ -250,6 +250,19 @@ fn founder_body(genes: &mut [Float]) {
     genes[body::DRAIN] = 0.;
 }
 
+/// Brain genes making founders turn towards visible food and slow down near it.
+fn founder_locomotion() -> Vec<(usize, Float)> {
+    use brain::{input, output};
+    vec![
+        (genome::brain_l0_weight(1, input::FOOD_DIRECTION), 2.),
+        (genome::brain_l0_weight(2, input::FOOD_DISTANCE), 2.),
+        (genome::brain_l1_weight(output::VELOCITY, 2), 2.),
+        (genome::brain_l1_weight(output::DESIRED_ROTATION, 1), 2.),
+        (genome::brain_l1_weight(output::ROTATION_VELOCITY, 2), -2.),
+        (genome::brain_l1_bias(output::ROTATION_VELOCITY), 1.),
+    ]
+}
+
 /// Brain genes regulating metabolism of founders:
 /// - digestion always runs,
 /// - fermentation runs when ATP is low, protein synthesis when there is spare ATP,
@@ -477,11 +490,7 @@ impl<T> Environment<T> {
             .into_iter()
             .map(|x| Rc::new(RefCell::new(x.create(now.clone()))))
             .collect();
-        let founder_chromosome = founder_chromosome(&[
-            // fill level -> hidden 0 -> velocity
-            (genome::brain_l0_weight(0, brain::input::TOTAL_FILL), 1.),
-            (genome::brain_l1_weight(brain::output::VELOCITY, 0), 2.),
-        ]);
+        let founder_chromosome = founder_chromosome(&founder_locomotion());
 
         let mut result = Self {
             food: food.into_iter().collect(),
@@ -775,21 +784,7 @@ impl<T> Environment<T> {
     where
         T: Clone,
     {
-        let chromosome = founder_chromosome(&[
-            (genome::brain_l0_weight(0, brain::input::TOTAL_FILL), 2.),
-            (genome::brain_l0_weight(1, brain::input::FOOD_DIRECTION), 2.),
-            (genome::brain_l0_weight(2, brain::input::FOOD_DISTANCE), 2.),
-            (genome::brain_l1_weight(brain::output::VELOCITY, 2), 2.),
-            (
-                genome::brain_l1_weight(brain::output::DESIRED_ROTATION, 1),
-                2.,
-            ),
-            (
-                genome::brain_l1_weight(brain::output::ROTATION_VELOCITY, 2),
-                -2.,
-            ),
-            (genome::brain_l1_bias(brain::output::ROTATION_VELOCITY), 1.),
-        ]);
+        let chromosome = founder_chromosome(&founder_locomotion());
         let bug = Bug::give_birth_to_founder(
             &mut self.next_bug_id,
             SpeciesTags::default(),
