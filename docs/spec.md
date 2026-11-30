@@ -20,3 +20,115 @@ Legend:
 - Bug can drain resources from another bug causing them to be expelled into environment as food if it has a specific gene allowing that. Rate is controlled by a neural net output. It can also drain resources invested into growth. When a bug is draining resources from another there is an animation that looks like a line between two bugs and filled circles moving along the line from one bug to another
 - Resource storage capacity is determined by the bug size
 - All processes that use or transform resources, like movement, bio reactor work, growth investment, lose some amount of resource as heat
+
+#### Design details
+
+**Resources** (`lib/src/resources.rs`): `Hydrocarbon`, `Sugar`, `Atp`, `Protein`, `Acetate`, `Ammonia`.
+- There is no dedicated waste resource. Waste is a role: a by-product of one bug's bio reactor is a resource that another bug may consume. This creates cross-feeding niches.
+- `Hydrocarbon` is the only thing food sources produce.
+- `Atp` pays for motion, rotation and basal metabolism.
+- `Protein` is invested into growth and embryos.
+
+**Recipes** (amounts per unit of reaction; the missing mass is lost as heat):
+
+| Recipe | Conversion |
+|---|---|
+| digestion | 1 Hydrocarbon → 0.9 Sugar |
+| fermentation | 1 Sugar → 0.3 Atp + 0.6 Acetate |
+| acetate oxidation | 1 Acetate → 0.8 Atp |
+| protein synthesis | 1 Sugar + 0.5 Atp → 1.2 Protein |
+| catabolism | 1 Protein → 0.6 Sugar + 0.3 Ammonia |
+| ammonia assimilation | 0.3 Ammonia + 0.6 Sugar + 0.2 Atp → 1 Protein |
+
+Constraints on the recipe graph (checked by tests):
+- Every by-product is an input of some recipe, so there are no dead ends.
+- ATP and protein are reachable from hydrocarbon alone, so no lineage depends on another one's by-products to survive.
+- Running a recipe never increases the total amount of stored resources.
+
+**Body.** A bug has a body made of a growth storage (invested protein) and a resource map.
+- Size is proportional to growth.
+- Resource capacity (the total of the map) is `K * growth`, with `K` a global constant, not a gene. Because capacity is linear, splitting an embryo into equal twins always gives valid bodies.
+- If growth shrinks (drain) and the map exceeds capacity, the excess is expelled.
+- Basal metabolism costs ATP in proportion to size. While it can't be paid, the bug starves: it burns growth at a fixed rate that doesn't depend on size, so a starving bug dies in bounded time.
+- A bug dies when it reaches max age or when its growth falls below a minimum.
+
+**Genes** (named layout in `lib/src/genome.rs`):
+- max size: the max growth storage
+- newborn size
+- embryo size per parent size (the birth target)
+- embryo growth share
+- 6 provision weights
+- 6 consumption rates
+- 6 waste thresholds
+- 6 enzyme levels, one per recipe
+- drain strength
+- max age, vision range, color
+
+**Neural net** (24 → 16 → 16):
+- New inputs:
+  - fill of each resource
+  - total fill
+  - growth fill
+  - embryo fill
+  - edibility of the nearest food (fraction of it this bug can consume)
+  - whether this bug is being drained
+- New outputs:
+  - rate of each recipe (fraction of the enzyme level)
+  - growth investment rate
+  - drain rate
+- Rate outputs (embryo charging, recipes, growth, drain) are read as `max(0, x)`, so a negative activation switches a process off.
+- Note: neuron biases are subtracted, so they act as thresholds.
+
+**Food.**
+- Food is a resource map; its radius depends on its total.
+- A bug only sees and eats food it can consume. Each consumption gene sets the rate for one resource.
+- Expelled resources (waste, overflow, drained resources) are collected in a buffer and dropped as a pellet with that exact composition. A bug never sees or eats pellets it dropped itself.
+- A corpse is dropped as one pellet containing everything: the resource map, growth (as protein) and the embryo.
+
+**Waste.** For each resource, a waste gene sets a threshold as a fraction of capacity. Anything above the threshold is expelled. A threshold ≥ 1 means "never expel".
+
+**Babies.** The parent carries an embryo, which has its own body (growth + resource map) and its own chromosome.
+- The embryo's chromosome is mutated once at conception (the first charge), so the child's genes are known while charging.
+- The charging rate (net output) is split by the embryo growth share gene:
+  - one part invests protein into embryo growth;
+  - the other part moves provisions, split by the provision weights, into the embryo map, limited by `K * embryo growth`.
+  - Whatever doesn't fit stays in the parent.
+- Twins: `n = clamp(birth target / child newborn growth, 1, MAX_TWINS)`. Embryo growth is capped at `n * min(target / n, child max growth)`.
+- When the cap is reached, `n` twins are born and the embryo is split equally between them.
+- When the parent dies, the embryo's resources and growth are expelled with the corpse.
+
+**Drain.**
+- A bug with the drain gene, and a positive drain output, makes the nearest bug in its eat range expel resources as food.
+- The drained amount is taken proportionally from the target's map, growth and embryo; growth is expelled as protein.
+- The drainer gains nothing directly. It, or anyone else, may eat the resulting food, which enables scavenger niches.
+- The target's net gets a "being drained" input.
+
+**Heat.** Every process loses part of what it uses:
+- motion and basal metabolism turn all of their ATP into heat;
+- recipes lose their missing mass;
+- growth investment and embryo charging lose a fixed fraction.
+
+Heat is not stored; the heat rate is displayed.
+
+**UI.**
+- The left panel shows the resource map, growth, embryo and heat rate.
+- The bio reactor view below the neural net view shows:
+  - resource nodes, filled according to their amount;
+  - recipe hubs;
+  - growth, embryo, food intake and expelled nodes;
+  - edges with dots whose speed shows the current flow.
+- In the SDL environment renderer, food is colored by composition, and drain is drawn as a line with dots moving from the target to the drainer.
+- The Vulkan environment renderer only draws chunk densities, so it has no drain animation.
+
+**Founders** (hand made initial bugs) are wired so that:
+- digestion always runs;
+- fermentation runs when ATP is low;
+- protein synthesis runs when there is spare ATP;
+- growth investment runs when there is protein;
+- embryo charging starts when the bug is almost grown up.
+
+They expel acetate and ammonia. Their acetate oxidation output is already wired, but the enzyme gene is 0, so a single mutation unlocks full respiration.
+
+Physiology constants live in `bug::physiology`. To tune them, use `cargo test --release -p bugs-lib print_population -- --ignored --nocapture`, which prints population and metabolism statistics.
+
+**Saves.** Saves made before this feature are not compatible.

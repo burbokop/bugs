@@ -8,6 +8,7 @@ use std::{
 use bugs_lib::{
     environment::{benchmark_internals, BugCreateInfo, Environment, FoodCreateInfo},
     math::{noneg_float, Angle},
+    resources::{Resource, ResourceMap},
     time_point::TimePoint,
 };
 use chromosome::Chromosome;
@@ -171,7 +172,7 @@ fn find_nearest_bug(c: &mut Criterion) {
     }
 }
 
-fn transfer_energy_from_food_to_bug(c: &mut Criterion) {
+fn transfer_resources_from_food_to_bug(c: &mut Criterion) {
     let mut rng: Pcg64 = Seeder::from(&[0xff]).into_rng();
     let the_beginning_of_times = FakeTime::default();
 
@@ -192,13 +193,13 @@ fn transfer_energy_from_food_to_bug(c: &mut Criterion) {
 
         let bug = benchmark_internals::find_bug_by_id(&mut environment, 512).unwrap();
 
-        c.bench_function("transfer_energy_from_food_to_bug (small)", |b| {
+        c.bench_function("transfer_resources_from_food_to_bug (small)", |b| {
             b.iter(|| {
-                black_box(benchmark_internals::transfer_energy_from_food_to_bug(
+                black_box(benchmark_internals::transfer_resources_from_food_to_bug(
                     &mut environment,
                     512,
                     &mut bug.borrow_mut(),
-                    noneg_float(0.00001),
+                    &ResourceMap::single(Resource::Hydrocarbon, noneg_float(0.00001)),
                 ))
             })
         });
@@ -220,13 +221,13 @@ fn transfer_energy_from_food_to_bug(c: &mut Criterion) {
 
         let bug = benchmark_internals::find_bug_by_id(&mut environment, 512).unwrap();
 
-        c.bench_function("transfer_energy_from_food_to_bug (big)", |b| {
+        c.bench_function("transfer_resources_from_food_to_bug (big)", |b| {
             b.iter(|| {
-                black_box(benchmark_internals::transfer_energy_from_food_to_bug(
+                black_box(benchmark_internals::transfer_resources_from_food_to_bug(
                     &mut environment,
                     8192,
                     &mut bug.borrow_mut(),
-                    noneg_float(0.00001),
+                    &ResourceMap::single(Resource::Hydrocarbon, noneg_float(0.00001)),
                 ))
             })
         });
@@ -254,13 +255,13 @@ fn transfer_energy_from_food_to_bug(c: &mut Criterion) {
 
         let bug = benchmark_internals::find_bug_by_id(&mut environment, 512).unwrap();
 
-        c.bench_function("transfer_energy_from_food_to_bug (big, far)", |b| {
+        c.bench_function("transfer_resources_from_food_to_bug (big, far)", |b| {
             b.iter(|| {
-                black_box(benchmark_internals::transfer_energy_from_food_to_bug(
+                black_box(benchmark_internals::transfer_resources_from_food_to_bug(
                     &mut environment,
                     8192,
                     &mut bug.borrow_mut(),
-                    noneg_float(0.00001),
+                    &ResourceMap::single(Resource::Hydrocarbon, noneg_float(0.00001)),
                 ))
             })
         });
@@ -271,7 +272,7 @@ criterion_group!(
     benches,
     find_nearest_food,
     find_nearest_bug,
-    transfer_energy_from_food_to_bug,
+    transfer_resources_from_food_to_bug,
 );
 criterion_main!(benches);
 

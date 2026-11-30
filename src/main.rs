@@ -117,7 +117,14 @@ fn gene_region_code(region: GeneRegion) -> i32 {
         GeneRegion::BabyChargeCapacityPerSize => 8,
         GeneRegion::VisionRange => 9,
         GeneRegion::Color => 10,
-        GeneRegion::Unused => 11,
+        GeneRegion::NewbornSize => 11,
+        GeneRegion::EmbryoGrowthShare => 12,
+        GeneRegion::Provision => 13,
+        GeneRegion::Consumption => 14,
+        GeneRegion::WasteThreshold => 15,
+        GeneRegion::Enzyme => 16,
+        GeneRegion::Drain => 17,
+        GeneRegion::Unused => 18,
     }
 }
 
@@ -707,18 +714,24 @@ pub fn main() -> Result<(), PlatformError> {
                             .collect::<Vec<_>>()[..]
                             .into(),
                         age: bug.age(state.environment.now().clone()).unwrap() as f32,
-                        baby_charge_level: bug.baby_charge_level().unwrap() as f32,
-                        baby_charge_capacity: bug.baby_charge_capacity().unwrap() as f32,
+                        baby_charge_level: bug
+                            .embryo()
+                            .map(|e| e.body().growth.unwrap())
+                            .unwrap_or(0.) as f32,
+                        baby_charge_capacity: bug
+                            .embryo()
+                            .map(|e| e.growth_target().unwrap())
+                            .unwrap_or(0.) as f32,
                         color: color_to_slint_rgba_f32_color(bug.color()).into(),
-                        energy_level: bug.energy_level().unwrap() as f32,
-                        energy_capacity: bug.energy_capacity().unwrap() as f32,
+                        energy_level: bug.resources().total().unwrap() as f32,
+                        energy_capacity: bug.capacity().unwrap() as f32,
                         id: bug.id() as i32,
                         rotation: bug.rotation().degrees() as f32,
                         size: bug.size().unwrap() as f32,
                         x: *bug.position().x() as f32,
                         y: *bug.position().y() as f32,
-                        heat_capacity: bug.heat_capacity().unwrap() as f32,
-                        heat_level: bug.heat_level().unwrap() as f32,
+                        heat_capacity: 0.,
+                        heat_level: bug.last_reactor_log().heat as f32,
                         vision_range: bug.vision_range().unwrap() as f32,
                         vision_arc: (bug.vision_half_arc().unwrap().degrees() * 2.) as f32,
                     });

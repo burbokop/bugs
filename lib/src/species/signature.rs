@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     brain::{self, input, output, Brain},
     color::Color,
+    resources::{Resource, RECIPE_COUNT},
     utils::Float,
 };
 
@@ -23,7 +24,8 @@ const PROBE_COUNT: usize = 24;
 /// Only outputs that drive the body (see [`brain::output::USED`]); the rest are not connected to anything.
 const USED_OUTPUTS: usize = brain::output::USED;
 const BEHAVIOUR_LEN: usize = PROBE_COUNT * USED_OUTPUTS;
-const LOG_TRAITS_LEN: usize = 4;
+/// size, max age, baby charge capacity, vision range, consumption rates, enzyme levels.
+const LOG_TRAITS_LEN: usize = 4 + Resource::COUNT + RECIPE_COUNT;
 const COLOR_LEN: usize = 3;
 const SIGNATURE_LEN: usize = BEHAVIOUR_LEN + LOG_TRAITS_LEN + COLOR_LEN;
 
@@ -33,11 +35,17 @@ static PROBES: LazyLock<Vec<[Float; brain::INPUT_SIZE]>> = LazyLock::new(|| {
     (0..PROBE_COUNT)
         .map(|_| {
             let mut p = [0.; brain::INPUT_SIZE];
-            p[input::ENERGY] = rng.random();
+            p[input::TOTAL_FILL] = rng.random();
+            for r in Resource::ALL {
+                p[input::resource_fill(r)] = rng.random::<Float>() * p[input::TOTAL_FILL];
+            }
+            p[input::GROWTH_FILL] = rng.random();
+            p[input::EMBRYO_FILL] = rng.random();
             if rng.random_bool(0.5) {
                 p[input::FOOD_DISTANCE] = rng.random();
                 p[input::FOOD_DIRECTION] = rng.random_range(-0.5..0.5);
                 p[input::FOOD_RADIUS] = rng.random();
+                p[input::FOOD_EDIBILITY] = rng.random();
             } else {
                 p[input::FOOD_DISTANCE] = 1.;
                 p[input::FOOD_DIRECTION] = 0.;
@@ -56,7 +64,7 @@ static PROBES: LazyLock<Vec<[Float; brain::INPUT_SIZE]>> = LazyLock::new(|| {
                 p[input::BUG_DISTANCE] = 1.;
                 p[input::BUG_RADIUS] = 1.;
             }
-            p[input::BABY_CHARGE] = rng.random();
+            p[input::BEING_DRAINED] = if rng.random_bool(0.1) { 1. } else { 0. };
             p
         })
         .collect()
@@ -68,6 +76,8 @@ pub(crate) struct Traits<'a> {
     pub max_age_secs: Float,
     pub baby_charge_capacity_per_size: Float,
     pub vision_range: Float,
+    pub consumption: [Float; Resource::COUNT],
+    pub enzymes: [Float; RECIPE_COUNT],
     pub color: &'a Color,
 }
 
@@ -91,15 +101,20 @@ impl Signature {
             let out = brain.proceed_raw(probe);
             values.push(out[output::VELOCITY]);
             values.push(out[output::DESIRED_ROTATION]);
-            // these two are read through abs()
+            // read through abs()
             values.push(out[output::ROTATION_VELOCITY].abs());
-            values.push(out[output::BABY_CHARGING_RATE].abs());
+            for o in output::BABY_CHARGING_RATE..output::USED {
+                debug_assert!(output::is_rectified(o));
+                values.push(out[o].max(0.));
+            }
         }
         let log = |x: Float| (x.abs() + 1e-3).ln();
         values.push(log(traits.size));
         values.push(log(traits.max_age_secs));
         values.push(log(traits.baby_charge_capacity_per_size));
         values.push(log(traits.vision_range));
+        values.extend(traits.consumption.iter().map(|x| log(*x)));
+        values.extend(traits.enzymes.iter().map(|x| log(*x)));
         values.push(traits.color.r);
         values.push(traits.color.g);
         values.push(traits.color.b);

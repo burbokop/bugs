@@ -8,12 +8,13 @@ use std::{
 
 use crate::{
     brain,
-    bug::Bug,
+    bug::{Body, Bug, DrainLink},
     chunk::{ChunkIndex, ChunkedVec, Position, RawChunkIndex},
     food_source::{FoodSource, FoodSourceShape},
     genome,
     math::{noneg_float, Angle, DeltaAngle, NoNeg, Point, Rect},
     range::Range,
+    resources::{recipe, Resource, ResourceMap},
     species::{Correspondence, Member as _, Method, Speciation, SpeciesId, SpeciesTags},
     time_point::TimePoint,
     utils::Float,
@@ -27,7 +28,9 @@ use serde::{Deserialize, Serialize};
 pub struct Food {
     id: usize,
     position: Point<Float>,
-    energy: NoNeg<Float>,
+    resources: ResourceMap,
+    /// Bug which expelled this food. It never sees or eats it.
+    emitter: Option<usize>,
 }
 
 impl Food {
@@ -39,39 +42,30 @@ impl Food {
         self.position
     }
 
-    pub(crate) fn energy(&self) -> NoNeg<Float> {
-        self.energy
+    pub fn resources(&self) -> &ResourceMap {
+        &self.resources
+    }
+
+    pub fn emitter(&self) -> Option<usize> {
+        self.emitter
     }
 
     pub fn radius(&self) -> NoNeg<Float> {
-        (self.energy / noneg_float(PI)).sqrt() * noneg_float(5.)
+        (self.resources.total() / noneg_float(PI)).sqrt() * noneg_float(5.)
     }
 
-    pub(crate) fn energy_mut(&mut self) -> &mut NoNeg<Float> {
-        &mut self.energy
+    pub(crate) fn resources_mut(&mut self) -> &mut ResourceMap {
+        &mut self.resources
     }
 
-    pub(crate) fn new(next_id: &mut usize, position: Point<Float>, energy: NoNeg<Float>) -> Self {
+    pub(crate) fn new(next_id: &mut usize, create_info: FoodCreateInfo) -> Self {
         *next_id += 1;
         Self {
             id: *next_id - 1,
-            position,
-            energy,
+            position: create_info.position,
+            resources: create_info.resources,
+            emitter: create_info.emitter,
         }
-    }
-
-    pub(crate) fn generate<R: RngCore, RR: SampleRange<Float>>(
-        next_id: &mut usize,
-        rng: &mut R,
-        x_range: RR,
-        y_range: RR,
-        e_range: RR,
-    ) -> Self {
-        Self::new(
-            next_id,
-            (rng.random_range(x_range), rng.random_range(y_range)).into(),
-            NoNeg::wrap(rng.random_range(e_range)).unwrap(),
-        )
     }
 
     pub fn generate_vec<R: RngCore, RR: SampleRange<Float> + Clone>(
@@ -82,16 +76,9 @@ impl Food {
         e_range: RR,
         count: usize,
     ) -> Vec<Self> {
-        (0..count)
-            .map(|_| {
-                Self::generate(
-                    next_id,
-                    rng,
-                    x_range.clone(),
-                    y_range.clone(),
-                    e_range.clone(),
-                )
-            })
+        FoodCreateInfo::generate_vec(rng, x_range, y_range, e_range, count)
+            .into_iter()
+            .map(|x| Self::new(next_id, x))
             .collect()
     }
 }
@@ -110,22 +97,33 @@ impl Position for &Food {
 
 pub struct FoodCreateInfo {
     pub position: Point<Float>,
-    pub energy: NoNeg<Float>,
+    pub resources: ResourceMap,
+    pub emitter: Option<usize>,
 }
 
 impl FoodCreateInfo {
+    /// Food made of hydrocarbon only, like the one food sources generate.
+    pub fn hydrocarbon(position: Point<Float>, amount: NoNeg<Float>) -> Self {
+        Self {
+            position,
+            resources: ResourceMap::single(Resource::Hydrocarbon, amount),
+            emitter: None,
+        }
+    }
+
     pub(crate) fn generate<R: RngCore, RR: SampleRange<Float>>(
         rng: &mut R,
         x_range: RR,
         y_range: RR,
         e_range: RR,
     ) -> Self {
-        Self {
-            position: (rng.random_range(x_range), rng.random_range(y_range)).into(),
-            energy: NoNeg::wrap(rng.random_range(e_range)).unwrap(),
-        }
+        Self::hydrocarbon(
+            (rng.random_range(x_range), rng.random_range(y_range)).into(),
+            NoNeg::wrap(rng.random_range(e_range)).unwrap(),
+        )
     }
 
+    /// Hydrocarbon food with amounts sampled from `e_range`.
     pub fn generate_vec<R: RngCore, RR: SampleRange<Float> + Clone>(
         rng: &mut R,
         x_range: RR,
@@ -139,7 +137,7 @@ impl FoodCreateInfo {
     }
 
     pub(crate) fn create(self, next_id: &mut usize) -> Food {
-        Food::new(next_id, self.position, self.energy)
+        Food::new(next_id, self)
     }
 }
 
@@ -189,7 +187,7 @@ impl BugCreateInfo {
 pub struct FoodSourceCreateInfo {
     pub position: Point<Float>,
     pub shape: FoodSourceShape,
-    pub energy_range: Range<Float>,
+    pub amount_range: Range<Float>,
     pub spawn_interval: Duration,
 }
 
@@ -198,23 +196,118 @@ impl FoodSourceCreateInfo {
         FoodSource::new(
             self.position,
             self.shape,
-            self.energy_range,
+            self.amount_range,
             self.spawn_interval,
             last_food_creation_instant,
         )
     }
 }
 
-/// Chromosome of a hand made founder: brain genes are zero except `brain`
-/// (absolute gene index, value), body genes are one.
+/// Chromosome of a hand made founder: brain genes are zero except `brain` and
+/// [`founder_metabolism`] (absolute gene index, value), body genes are [`founder_body`].
 fn founder_chromosome(brain: &[(usize, Float)]) -> Chromosome<Float> {
     let mut genes = vec![0.; genome::LEN];
-    genes[genome::BODY].fill(1.);
-    for (index, value) in brain {
+    founder_body(&mut genes);
+    for (index, value) in founder_metabolism().iter().chain(brain) {
         assert!(genome::BRAIN.contains(index));
         genes[*index] = *value;
     }
     Chromosome { genes }
+}
+
+/// Founders eat hydrocarbon and remains of other bugs, digest and ferment them, make protein
+/// and expel acetate and ammonia (which nobody uses yet: a niche for mutants).
+fn founder_body(genes: &mut [Float]) {
+    use genome::body;
+    use Resource::*;
+    genes[body::MAX_AGE] = 1.;
+    genes[body::SIZE] = 1.;
+    genes[body::BABY_CHARGE_CAPACITY_PER_SIZE] = 1.;
+    genes[body::VISION_RANGE] = 1.;
+    genes[body::COLOR].fill(1.);
+    genes[body::NEWBORN_SIZE] = 1.;
+    genes[body::EMBRYO_GROWTH_SHARE] = 0.5;
+    for r in [Sugar, Atp] {
+        genes[body::provision(r)] = 1.;
+    }
+    for r in [Hydrocarbon, Sugar, Atp, Protein] {
+        genes[body::consumption(r)] = 1.;
+    }
+    for r in Resource::ALL {
+        genes[body::waste_threshold(r)] = if matches!(r, Acetate | Ammonia) {
+            0.
+        } else {
+            2.
+        };
+    }
+    for recipe in [
+        recipe::DIGESTION,
+        recipe::FERMENTATION,
+        recipe::PROTEIN_SYNTHESIS,
+    ] {
+        genes[body::enzyme(recipe)] = 1.;
+    }
+    genes[body::DRAIN] = 0.;
+}
+
+/// Brain genes regulating metabolism of founders:
+/// - digestion always runs,
+/// - fermentation runs when ATP is low, protein synthesis when there is spare ATP,
+/// - growth investment runs when there is protein,
+/// - embryo charging runs when the bug is almost grown up.
+fn founder_metabolism() -> Vec<(usize, Float)> {
+    use brain::{input, output};
+    const GROWN_NEURON: usize = 13;
+    const ATP_NEURON: usize = 14;
+    const PROTEIN_NEURON: usize = 15;
+    // Note: biases are subtracted (they are thresholds), see `brain::GENES_LEN`.
+    vec![
+        (
+            genome::brain_l1_bias(output::recipe_rate(recipe::DIGESTION)),
+            -3.,
+        ),
+        // Acetate oxidation is wired, but founders lack the enzyme: one mutation away
+        (
+            genome::brain_l1_bias(output::recipe_rate(recipe::ACETATE_OXIDATION)),
+            -2.,
+        ),
+        // fermentation runs when ATP is low
+        (
+            genome::brain_l1_bias(output::recipe_rate(recipe::FERMENTATION)),
+            -1.,
+        ),
+        (
+            genome::brain_l1_weight(output::recipe_rate(recipe::FERMENTATION), ATP_NEURON),
+            -3.,
+        ),
+        (
+            genome::brain_l0_weight(ATP_NEURON, input::resource_fill(Resource::Atp)),
+            40.,
+        ),
+        (genome::brain_l0_bias(ATP_NEURON), 1.),
+        (
+            genome::brain_l1_weight(output::recipe_rate(recipe::PROTEIN_SYNTHESIS), ATP_NEURON),
+            3.,
+        ),
+        (
+            genome::brain_l0_weight(PROTEIN_NEURON, input::resource_fill(Resource::Protein)),
+            40.,
+        ),
+        (
+            genome::brain_l1_weight(output::GROWTH_RATE, PROTEIN_NEURON),
+            3.,
+        ),
+        // embryo charging starts when the bug is almost grown up
+        (
+            genome::brain_l0_weight(GROWN_NEURON, input::GROWTH_FILL),
+            10.,
+        ),
+        (genome::brain_l0_bias(GROWN_NEURON), 8.),
+        (
+            genome::brain_l1_weight(output::BABY_CHARGING_RATE, GROWN_NEURON),
+            3.,
+        ),
+    ]
 }
 
 pub(crate) enum EnvironmentRequest {
@@ -224,11 +317,19 @@ pub(crate) enum EnvironmentRequest {
         chromosome: Chromosome<Float>,
         position: Point<Float>,
         rotation: Angle<Float>,
-        energy_level: NoNeg<Float>,
+        twins: usize,
+        /// Body of each twin.
+        body: Body,
     },
-    TransferEnergyFromFoodToBug {
+    TransferResourcesFromFoodToBug {
         food_id: usize,
-        delta_energy: NoNeg<Float>,
+        /// Max amount of each resource.
+        max: ResourceMap,
+    },
+    Drain {
+        target_id: usize,
+        target_position: Point<Float>,
+        amount: NoNeg<Float>,
     },
     PlaceFood(FoodCreateInfo),
 }
@@ -314,9 +415,7 @@ impl<T> Environment<T> {
 
         let food = food
             .into_iter()
-            .map(|create_info| {
-                Food::new(&mut next_food_id, create_info.position, create_info.energy)
-            })
+            .map(|create_info| create_info.create(&mut next_food_id))
             .collect();
         let food_sources = food_sources
             .into_iter()
@@ -336,7 +435,7 @@ impl<T> Environment<T> {
         };
 
         for create_info in bugs {
-            let bug = Bug::give_birth_with_max_energy(
+            let bug = Bug::give_birth_to_founder(
                 &mut result.next_bug_id,
                 SpeciesTags::default(),
                 create_info.chromosome,
@@ -379,13 +478,9 @@ impl<T> Environment<T> {
             .map(|x| Rc::new(RefCell::new(x.create(now.clone()))))
             .collect();
         let founder_chromosome = founder_chromosome(&[
-            // energy level -> hidden 0 -> velocity, baby charging rate
-            (genome::brain_l0_weight(0, brain::input::ENERGY), 1.),
+            // fill level -> hidden 0 -> velocity
+            (genome::brain_l0_weight(0, brain::input::TOTAL_FILL), 1.),
             (genome::brain_l1_weight(brain::output::VELOCITY, 0), 2.),
-            (
-                genome::brain_l1_weight(brain::output::BABY_CHARGING_RATE, 0),
-                0.5,
-            ),
         ]);
 
         let mut result = Self {
@@ -400,16 +495,14 @@ impl<T> Environment<T> {
             iteration: 0,
         };
 
-        let founder = Bug::give_birth(
+        let founder = Bug::give_birth_to_founder(
             &mut result.next_bug_id,
             SpeciesTags::default(),
             founder_chromosome,
             bug_position,
             Angle::from_radians(rng.random_range(0. ..(PI * 2.))),
-            noneg_float(50.),
             result.now.clone(),
-        )
-        .unwrap();
+        );
         result.add_founder(founder);
         result
     }
@@ -466,52 +559,85 @@ impl<T> Environment<T> {
             for request in requests {
                 match request {
                     EnvironmentRequest::Suicide => {
-                        let (position, id, species) = {
+                        let (position, id, species, remains) = {
                             let b = requester.bug_ref().unwrap();
-                            (b.position(), b.id(), b.species())
+                            (b.position(), b.id(), b.species(), b.remains())
                         };
                         let chunk_found = self
                             .bugs
                             .retain_by_position(position, |x| x.borrow().id() != id);
                         assert!(chunk_found);
                         self.speciation.register_death(species, &self.now);
+                        if !remains.is_empty() {
+                            self.food.push(
+                                FoodCreateInfo {
+                                    position,
+                                    resources: remains,
+                                    emitter: None,
+                                }
+                                .create(&mut self.next_food_id),
+                            );
+                        }
                     }
                     EnvironmentRequest::GiveBirth {
                         parent_species,
                         chromosome,
                         position,
                         rotation,
-                        energy_level,
+                        twins,
+                        body,
                     } => {
-                        let mut twins = Bug::give_birth_to_twins(
-                            &mut self.next_bug_id,
-                            parent_species,
-                            chromosome,
-                            position,
-                            rotation,
-                            energy_level,
-                            self.now.clone(),
-                        );
+                        let mut children: Vec<_> = (0..twins)
+                            .map(|_| {
+                                Bug::give_birth(
+                                    &mut self.next_bug_id,
+                                    parent_species,
+                                    chromosome.clone(),
+                                    position,
+                                    rotation,
+                                    body,
+                                    self.now.clone(),
+                                )
+                            })
+                            .collect();
                         // Twins are genetically identical, so one classification fits all of them.
                         let species = self.speciation.classify_offspring(
                             parent_species,
-                            twins[0].signature(),
-                            twins[0].color(),
+                            children[0].signature(),
+                            children[0].color(),
                             &self.now,
                         );
-                        for mut bug in twins.drain(..) {
+                        for mut bug in children.drain(..) {
                             bug.set_species(species);
                             self.push_bug(bug);
                         }
                     }
-                    EnvironmentRequest::TransferEnergyFromFoodToBug {
-                        food_id,
-                        delta_energy,
-                    } => self.transfer_energy_from_food_to_bug(
-                        food_id,
-                        &mut requester.bug_ref().unwrap(),
-                        delta_energy,
-                    ),
+                    EnvironmentRequest::TransferResourcesFromFoodToBug { food_id, max } => self
+                        .transfer_resources_from_food_to_bug(
+                            food_id,
+                            &mut requester.bug_ref().unwrap(),
+                            &max,
+                        ),
+                    EnvironmentRequest::Drain {
+                        target_id,
+                        target_position,
+                        amount,
+                    } => {
+                        let mut drainer = requester.bug_ref().unwrap();
+                        if let Some(index) = self.bugs.index_of_in_range(
+                            |b| b.try_borrow().is_ok_and(|b| b.id() == target_id),
+                            target_position,
+                            // the target may have moved since the request was made
+                            noneg_float(16.),
+                        ) {
+                            let taken = self.bugs[index].borrow_mut().get_drained(amount);
+                            drainer.set_drain_link(DrainLink {
+                                target_id,
+                                target_position,
+                                rate: taken.unwrap() / dt.as_secs_f64(),
+                            });
+                        }
+                    }
                     EnvironmentRequest::PlaceFood(food_create_info) => self
                         .food
                         .push(food_create_info.create(&mut self.next_food_id)),
@@ -533,17 +659,17 @@ impl<T> Environment<T> {
             .find_map(|bug| bug.try_borrow().ok().filter(|bug| bug.id() == id))
     }
 
-    fn transfer_energy_from_food_to_bug(
+    fn transfer_resources_from_food_to_bug(
         &mut self,
         food_id: usize,
         bug: &mut Bug<T>,
-        delta_energy: NoNeg<Float>,
+        max: &ResourceMap,
     ) {
         if let Some(food_index) =
             self.food
                 .index_of_in_range(|b| b.id() == food_id, bug.position(), bug.eat_range())
         {
-            if bug.eat(&mut self.food[food_index.clone()], delta_energy) {
+            if bug.eat(&mut self.food[food_index.clone()], max) {
                 self.food.remove(food_index);
             }
         }
@@ -563,8 +689,12 @@ impl<T> Environment<T> {
         range: NoNeg<Float>,
         vision_rotation: Angle<Float>,
         vision_half_arc: DeltaAngle<NoNeg<Float>>,
+        filter: impl Fn(&Food) -> bool,
     ) -> Option<(&Food, NoNeg<Float>)> {
         self.food.find_nearest_filter_map(position, range, |food| {
+            if !filter(food) {
+                return None;
+            }
             let arc = Range {
                 start: vision_rotation - vision_half_arc.unwrap(),
                 end: vision_rotation + vision_half_arc.unwrap(),
@@ -635,11 +765,10 @@ impl<T> Environment<T> {
     }
 
     pub fn add_food<R: RngCore>(&mut self, center: Point<Float>, rng: &mut R) {
-        self.food.push(Food::new(
-            &mut self.next_bug_id,
-            center,
-            NoNeg::wrap(rng.random_range((0.)..8.)).unwrap(),
-        ));
+        self.food.push(
+            FoodCreateInfo::hydrocarbon(center, NoNeg::wrap(rng.random_range((0.)..8.)).unwrap())
+                .create(&mut self.next_food_id),
+        );
     }
 
     pub fn add_bug<R: RngCore>(&mut self, center: Point<Float>, rng: &mut R)
@@ -647,7 +776,7 @@ impl<T> Environment<T> {
         T: Clone,
     {
         let chromosome = founder_chromosome(&[
-            (genome::brain_l0_weight(0, brain::input::ENERGY), 2.),
+            (genome::brain_l0_weight(0, brain::input::TOTAL_FILL), 2.),
             (genome::brain_l0_weight(1, brain::input::FOOD_DIRECTION), 2.),
             (genome::brain_l0_weight(2, brain::input::FOOD_DISTANCE), 2.),
             (genome::brain_l1_weight(brain::output::VELOCITY, 2), 2.),
@@ -660,12 +789,8 @@ impl<T> Environment<T> {
                 -2.,
             ),
             (genome::brain_l1_bias(brain::output::ROTATION_VELOCITY), 1.),
-            (
-                genome::brain_l1_weight(brain::output::BABY_CHARGING_RATE, 0),
-                2.,
-            ),
         ]);
-        let bug = Bug::give_birth_with_max_energy(
+        let bug = Bug::give_birth_to_founder(
             &mut self.next_bug_id,
             SpeciesTags::default(),
             chromosome,
@@ -831,17 +956,17 @@ impl<T> Deref for SeededEnvironment<T> {
 pub mod benchmark_internals {
     use std::{cell::RefCell, rc::Rc};
 
-    use crate::{bug::Bug, math::NoNeg, utils::Float};
+    use crate::{bug::Bug, resources::ResourceMap};
 
     use super::Environment;
 
-    pub fn transfer_energy_from_food_to_bug<T>(
+    pub fn transfer_resources_from_food_to_bug<T>(
         env: &mut Environment<T>,
         food_id: usize,
         bug: &mut Bug<T>,
-        delta_energy: NoNeg<Float>,
+        max: &ResourceMap,
     ) {
-        env.transfer_energy_from_food_to_bug(food_id, bug, delta_energy)
+        env.transfer_resources_from_food_to_bug(food_id, bug, max)
     }
 
     pub fn find_bug_by_id<T>(env: &Environment<T>, id: usize) -> Option<Rc<RefCell<Bug<T>>>> {
@@ -879,6 +1004,89 @@ mod tests {
                 assert_eq!(species.is_extinct(), living == 0);
             }
         }
+    }
+
+    #[test]
+    fn drain_makes_target_expel_food() {
+        let mut drainer =
+            founder_chromosome(&[(genome::brain_l1_bias(brain::output::DRAIN_RATE), -3.)]);
+        drainer.genes[genome::body::DRAIN] = 1.;
+        let target = founder_chromosome(&[]);
+        let mut env = Environment::new(
+            StaticTimePoint::default(),
+            vec![],
+            vec![],
+            vec![
+                BugCreateInfo {
+                    chromosome: drainer,
+                    position: (0., 0.).into(),
+                    rotation: Angle::from_radians(0.),
+                },
+                BugCreateInfo {
+                    chromosome: target,
+                    position: (5., 0.).into(),
+                    rotation: Angle::from_radians(PI),
+                },
+            ],
+        );
+        let total = |env: &Environment<StaticTimePoint>, id| {
+            let bug = env.find_bug_by_id(id).unwrap();
+            bug.body().total().unwrap()
+                + bug
+                    .embryo()
+                    .map(|e| e.body().total().unwrap())
+                    .unwrap_or(0.)
+        };
+        let before = total(&env, 1);
+        let mut rng = Pcg64::seed_from_u64(0);
+        // 3 seconds
+        for _ in 0..90 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        let link = *env.find_bug_by_id(0).unwrap().drain_link().unwrap();
+        assert_eq!(link.target_id, 1);
+        assert!(link.rate > 0.);
+        // ~0.375 per second is drained, basal metabolism alone costs ~0.001 per second
+        assert!(
+            total(&env, 1) < before - 0.9,
+            "{} {}",
+            total(&env, 1),
+            before
+        );
+        assert!(
+            env.food().any(|f| f.emitter() == Some(1)),
+            "drained resources are dropped as food by the target"
+        );
+    }
+
+    #[test]
+    fn corpse_contains_everything() {
+        let mut env = Environment::new(
+            StaticTimePoint::default(),
+            vec![],
+            vec![],
+            vec![BugCreateInfo {
+                chromosome: founder_chromosome(&[]),
+                position: (0., 0.).into(),
+                rotation: Angle::from_radians(0.),
+            }],
+        );
+        let remains = env.find_bug_by_id(0).unwrap().remains();
+        let bug = benchmark_internals::find_bug_by_id(&env, 0).unwrap();
+        let mut rng = Pcg64::seed_from_u64(0);
+        // let it die of old age
+        env.now += Duration::from_secs(60 * 60 * 24 * 2);
+        env.proceed(Duration::from_millis(1), &mut rng);
+        drop(bug);
+        assert_eq!(env.bugs_count(), 0);
+        let food: Vec<_> = env.food().collect();
+        assert_eq!(food.len(), 1);
+        assert_eq!(food[0].emitter(), None);
+        assert_eq!(*food[0].resources(), remains);
+        assert!(
+            remains[Resource::Protein] >= noneg_float(10.),
+            "growth is expelled as protein"
+        );
     }
 
     #[test]
@@ -946,6 +1154,94 @@ mod calibration {
             .map(|q| format!("q{}={:.4}", q, v[((v.len() - 1) as Float * q) as usize]))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Helps tuning physiology constants and founder genes: prints population and metabolism
+    /// statistics once per simulated minute.
+    /// `SEEDS=7,42 MINUTES=20 cargo test --release -p bugs-lib print_population -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn print_population() {
+        use crate::resources::{Resource, RECIPES};
+        let seeds: Vec<u8> = std::env::var("SEEDS")
+            .unwrap_or("7".into())
+            .split(',')
+            .map(|x| x.parse().unwrap())
+            .collect();
+        let minutes: u64 = std::env::var("MINUTES")
+            .unwrap_or("20".into())
+            .parse()
+            .unwrap();
+        for seed in seeds {
+            let mut env =
+                env_presets::less_food_further_from_center(StaticTimePoint::default(), [seed; 32]);
+            env.add_bug((10., 10.).into());
+            env.add_bug((-10., 10.).into());
+            for minute in 1..=minutes {
+                while env.now().duration_since(env.creation_time())
+                    < Duration::from_secs(minute * 60)
+                {
+                    env.proceed(Duration::from_millis(1000 / 30));
+                }
+                let n = env.bugs_count().max(1) as Float;
+                let mut resources = ResourceMap::default();
+                let mut size = 0.;
+                let mut embryos = 0;
+                let mut recipes = [0.; crate::resources::RECIPE_COUNT];
+                let (mut heat, mut starvation, mut intake, mut drainers) = (0., 0., 0., 0);
+                for bug in env.bugs() {
+                    resources.add_map(bug.resources());
+                    size += bug.size().unwrap();
+                    embryos += bug.embryo().is_some() as usize;
+                    let log = bug.last_reactor_log();
+                    for (i, u) in log.recipe_units.iter().enumerate() {
+                        recipes[i] += u;
+                    }
+                    heat += log.heat;
+                    starvation += log.starvation;
+                    intake += log.intake.total().unwrap();
+                    drainers += bug.drain_link().is_some() as usize;
+                }
+                let mut food = ResourceMap::default();
+                for f in env.food() {
+                    food.add_map(f.resources());
+                }
+                let fmt = |m: &ResourceMap, k: Float| {
+                    m.iter()
+                        .map(|(r, a)| format!("{}={:.3}", r.name(), a.unwrap() / k))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                println!(
+                    "seed {seed} {minute:>3}m bugs={} food={} size={:.3} embryos={} drainers={} species={}/{}",
+                    env.bugs_count(),
+                    env.food_count(),
+                    size / n,
+                    embryos,
+                    drainers,
+                    env.speciation().registry(crate::species::Method::Incremental).alive().count(),
+                    env.speciation().registry(crate::species::Method::Clustering).alive().count(),
+                );
+                println!("    avg bug: {}", fmt(&resources, n));
+                println!(
+                    "    avg/s: intake={:.4} heat={:.4} starvation={:.5} {}",
+                    intake / n,
+                    heat / n,
+                    starvation / n,
+                    RECIPES
+                        .iter()
+                        .zip(recipes)
+                        .map(|(r, u)| format!("{}={:.4}", r.name, u / n))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                println!("    food total: {}", fmt(&food, 1.));
+                let _ = Resource::ALL;
+                if env.bugs_count() == 0 {
+                    break;
+                }
+            }
+        }
     }
 
     /// Helps choosing speciation thresholds: prints distributions of parent-to-child and pairwise
