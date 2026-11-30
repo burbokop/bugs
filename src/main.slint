@@ -14,6 +14,14 @@ export struct BugBrainOutput {
     desired-rotation: float,
     rotation-velocity: float,
     baby-charging-rate: float,
+    growth-rate: float,
+    drain-rate: float,
+}
+
+export struct ResourceInfo {
+    name: string,
+    amount: float,
+    color: color,
 }
 
 export struct BugBrainLog {
@@ -30,14 +38,21 @@ export struct BugInfo  {
     y: float,
     rotation: angle,
     size: float,
-    energy-level: float,
-    energy-capacity: float,
+    resources: [ResourceInfo],
+    resources-total: float,
+    capacity: float,
+    growth: float,
+    max-growth: float,
+    has-embryo: bool,
+    embryo-growth: float,
+    embryo-growth-target: float,
+    embryo-resources: float,
+    embryo-twins: int,
+    heat-rate: float,
+    starvation-rate: float,
+    drain-strength: float,
     age: percent,
     color: color,
-    baby-charge-level: float,
-    baby-charge-capacity: float,
-    heat-level: float,
-    heat-capacity: float,
     vision-range: float,
     vision-arc: angle,
 }
@@ -294,6 +309,7 @@ export enum DisplayTool {
 export component MainWindow inherits Window {
     in property <image> env-canvas <=> env-canvas.source;
     in property <image> brain-canvas <=> brain-canvas.source;
+    in property <image> reactor-canvas <=> reactor-canvas.source;
 
     in property <float> fps;
     in property <float> tps;
@@ -316,6 +332,9 @@ export component MainWindow inherits Window {
 
     out property <int> requested-brain-canvas-width: brain-canvas.width / 1phx;
     out property <int> requested-brain-canvas-height: brain-canvas.height / 1phx;
+
+    out property <int> requested-reactor-canvas-width: reactor-canvas.width / 1phx;
+    out property <int> requested-reactor-canvas-height: reactor-canvas.height / 1phx;
 
     pure callback pointer-event(int, int, float, float);
     pure callback scroll-event(float, float, length, length, bool, bool) -> bool;
@@ -408,12 +427,54 @@ export component MainWindow inherits Window {
 
             Text {
                 font-size: FontSizes.body;
-                text: "size: " + root.selected-bug-info.size;
+                text: "size: \{(root.selected-bug-info.size * 1000).round() / 1000}";
             }
 
             Text {
                 font-size: FontSizes.body;
-                text: "energy-level: \{(root.selected-bug-info.energy-level * 100).round() / 100} / \{(root.selected-bug-info.energy-capacity * 100).round() / 100}";
+                text: "growth: \{(root.selected-bug-info.growth * 100).round() / 100} / \{(root.selected-bug-info.max-growth * 100).round() / 100}";
+            }
+
+            Text {
+                font-size: FontSizes.body;
+                text: "resources: \{(root.selected-bug-info.resources-total * 100).round() / 100} / \{(root.selected-bug-info.capacity * 100).round() / 100}";
+            }
+
+            for resource in root.selected-bug-info.resources: HorizontalLayout {
+                spacing: 4px;
+
+                Empty {
+                    width: 16px;
+                }
+
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    background: resource.color;
+                }
+
+                Text {
+                    font-size: FontSizes.body;
+                    text: "\{resource.name}: \{(resource.amount * 1000).round() / 1000}";
+                }
+            }
+
+            Text {
+                font-size: FontSizes.body;
+                text: root.selected-bug-info.has-embryo
+                    ? "embryo: growth \{(root.selected-bug-info.embryo-growth * 100).round() / 100} / \{(root.selected-bug-info.embryo-growth-target * 100).round() / 100}, provisions \{(root.selected-bug-info.embryo-resources * 100).round() / 100}, twins \{root.selected-bug-info.embryo-twins}"
+                    : "embryo: none";
+            }
+
+            Text {
+                font-size: FontSizes.body;
+                text: "heat: \{(root.selected-bug-info.heat-rate * 10000).round() / 10000}/s" + (root.selected-bug-info.starvation-rate > 0 ? ", starving: \{(root.selected-bug-info.starvation-rate * 10000).round() / 10000}/s" : "");
+            }
+
+            Text {
+                font-size: FontSizes.body;
+                text: "drain strength: \{(root.selected-bug-info.drain-strength * 100).round() / 100}";
             }
 
             Text {
@@ -425,16 +486,6 @@ export component MainWindow inherits Window {
                 font-size: FontSizes.body;
                 color: root.selected-bug-info.color;
                 text: "color: \{Utils.color-to-string(root.selected-bug-info.color)}";
-            }
-
-            Text {
-                font-size: FontSizes.body;
-                text: "baby-charge: \{(root.selected-bug-info.baby-charge-level * 100).round() / 100} / \{(root.selected-bug-info.baby-charge-capacity * 100).round() / 100}";
-            }
-
-            Text {
-                font-size: FontSizes.body;
-                text: "heat: \{(root.selected-bug-info.heat-level * 100).round() / 100} / \{(root.selected-bug-info.heat-capacity * 100).round() / 100}";
             }
 
             Text {
@@ -507,6 +558,16 @@ export component MainWindow inherits Window {
                 text: "         baby_charging_rate: \{root.selected-bug-last-brain-log.output.baby-charging-rate}";
             }
 
+            Text {
+                font-size: FontSizes.body;
+                text: "         growth_rate: \{root.selected-bug-last-brain-log.output.growth-rate}";
+            }
+
+            Text {
+                font-size: FontSizes.body;
+                text: "         drain_rate: \{root.selected-bug-last-brain-log.output.drain-rate}";
+            }
+
             genes-area := Rectangle {
                 property <int> columns: 32;
                 property <int> rows: max(1, (root.selected-bug-info.genes.length / self.columns).ceil());
@@ -540,6 +601,13 @@ export component MainWindow inherits Window {
                         : self.region == 8 ? #005f73   // baby charge capacity per size
                         : self.region == 9 ? #ffb703   // vision range
                         : self.region == 10 ? #da1540  // color
+                        : self.region == 11 ? #f4a261  // newborn size
+                        : self.region == 12 ? #2a9d8f  // embryo growth share
+                        : self.region == 13 ? #e9c46a  // provisions
+                        : self.region == 14 ? #8ab17d  // consumption
+                        : self.region == 15 ? #6d597a  // waste thresholds
+                        : self.region == 16 ? #3a86ff  // enzymes
+                        : self.region == 17 ? #8d0801  // drain
                         : #001219;                     // not used
                 }
             }
@@ -676,15 +744,30 @@ export component MainWindow inherits Window {
             }
         }
 
-        brain-canvas := Image {
+        Rectangle {
             width: parent.width / 4;
-            image-rendering: pixelated;
 
-            Text {
-                x: parent.width - self.width - 10px;
-                y: 10px;
-                color: #2f4858;
-                text: "Controls:\nWASD - select node\nF - exit selection mode\nT - phylogeny view";
+            brain-canvas := Image {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height * 0.55;
+                image-rendering: pixelated;
+
+                Text {
+                    x: parent.width - self.width - 10px;
+                    y: 10px;
+                    color: #2f4858;
+                    text: "Controls:\nWASD - select node\nF - exit selection mode\nT - phylogeny view";
+                }
+            }
+
+            reactor-canvas := Image {
+                x: 0;
+                y: brain-canvas.height;
+                width: parent.width;
+                height: parent.height - brain-canvas.height;
+                image-rendering: pixelated;
             }
 
             if root.show-phylogeny: Rectangle {

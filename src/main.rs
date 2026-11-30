@@ -12,7 +12,7 @@ use bugs_lib::time_point::{StaticTimePoint, TimePoint as _};
 use bugs_lib::utils::{pretty_duration, Float};
 use clap::Parser;
 use rand::Rng;
-use render::sdl::{SdlBrainRenderModel, SdlEnvironmentRenderModel};
+use render::sdl::{SdlBrainRenderModel, SdlEnvironmentRenderModel, SdlReactorRenderer};
 use render::vulkan::{VulkanBrainRenderModel, VulkanEnvironmentRenderModel};
 use render::{
     BrainRenderer, Camera, EnvironmentDisplayMode, EnvironmentRenderer, SpeciesReference,
@@ -68,6 +68,7 @@ struct State {
     camera: Camera,
     environment_render_model: RefCell<EnvironmentRenderer<StaticTimePoint>>,
     brain_render_model: RefCell<BrainRenderer>,
+    reactor_renderer: RefCell<SdlReactorRenderer>,
     selected_bug_id: Option<usize>,
     time_speed: Float,
     pause: bool,
@@ -295,6 +296,8 @@ pub fn main() -> Result<(), PlatformError> {
             Renderer::Sdl => RefCell::new(BrainRenderer::new(SdlBrainRenderModel::default())),
             Renderer::Vulkan => RefCell::new(BrainRenderer::new(VulkanBrainRenderModel::default())),
         },
+        // Draws into a CPU buffer, so it is used with either renderer
+        reactor_renderer: RefCell::new(SdlReactorRenderer::default()),
         time_speed: 1.,
         pause: true,
         selected_node: None,
@@ -714,29 +717,61 @@ pub fn main() -> Result<(), PlatformError> {
                             .collect::<Vec<_>>()[..]
                             .into(),
                         age: bug.age(state.environment.now().clone()).unwrap() as f32,
-                        baby_charge_level: bug
-                            .embryo()
-                            .map(|e| e.body().growth.unwrap())
-                            .unwrap_or(0.) as f32,
-                        baby_charge_capacity: bug
-                            .embryo()
-                            .map(|e| e.growth_target().unwrap())
-                            .unwrap_or(0.) as f32,
                         color: color_to_slint_rgba_f32_color(bug.color()).into(),
-                        energy_level: bug.resources().total().unwrap() as f32,
-                        energy_capacity: bug.capacity().unwrap() as f32,
                         id: bug.id() as i32,
                         rotation: bug.rotation().degrees() as f32,
                         size: bug.size().unwrap() as f32,
                         x: *bug.position().x() as f32,
                         y: *bug.position().y() as f32,
-                        heat_capacity: 0.,
-                        heat_level: bug.last_reactor_log().heat as f32,
+                        resources: bug
+                            .resources()
+                            .iter()
+                            .map(|(r, amount)| {
+                                let (red, green, blue) = render::resource_rgb(r);
+                                ResourceInfo {
+                                    name: r.name().into(),
+                                    amount: amount.unwrap() as f32,
+                                    color: slint::Color::from_rgb_u8(red, green, blue),
+                                }
+                            })
+                            .collect::<Vec<_>>()[..]
+                            .into(),
+                        resources_total: bug.resources().total().unwrap() as f32,
+                        capacity: bug.capacity().unwrap() as f32,
+                        growth: bug.body().growth.unwrap() as f32,
+                        max_growth: bug.max_growth().unwrap() as f32,
+                        has_embryo: bug.embryo().is_some(),
+                        embryo_growth: bug.embryo().map(|e| e.body().growth.unwrap()).unwrap_or(0.)
+                            as f32,
+                        embryo_growth_target: bug
+                            .embryo()
+                            .map(|e| e.growth_target().unwrap())
+                            .unwrap_or(0.) as f32,
+                        embryo_resources: bug
+                            .embryo()
+                            .map(|e| e.body().resources.total().unwrap())
+                            .unwrap_or(0.) as f32,
+                        embryo_twins: bug.embryo().map(|e| e.twins()).unwrap_or(0) as i32,
+                        heat_rate: bug.last_reactor_log().heat as f32,
+                        starvation_rate: bug.last_reactor_log().starvation as f32,
+                        drain_strength: bug.drain_strength().unwrap() as f32,
                         vision_range: bug.vision_range().unwrap() as f32,
                         vision_arc: (bug.vision_half_arc().unwrap().degrees() * 2.) as f32,
                     });
 
                     if state.do_render {
+                        let reactor_canvas_width =
+                            window.get_requested_reactor_canvas_width() as u32;
+                        let reactor_canvas_height =
+                            window.get_requested_reactor_canvas_height() as u32;
+                        if reactor_canvas_width > 0 && reactor_canvas_height > 0 {
+                            window.set_reactor_canvas(state.reactor_renderer.borrow_mut().render(
+                                &bug,
+                                reactor_canvas_width,
+                                reactor_canvas_height,
+                            ));
+                        }
+
                         if let Some(brain_log) = bug.last_brain_log() {
                             let brain_canvas_width =
                                 window.get_requested_brain_canvas_width() as u32;
@@ -819,6 +854,8 @@ pub fn main() -> Result<(), PlatformError> {
                                         .degrees()
                                         as f32,
                                     velocity: brain_log.output.velocity as f32,
+                                    growth_rate: brain_log.output.growth_rate.unwrap() as f32,
+                                    drain_rate: brain_log.output.drain_rate.unwrap() as f32,
                                 },
                             });
                         }

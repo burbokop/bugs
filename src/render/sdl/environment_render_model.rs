@@ -1,5 +1,6 @@
 use crate::{
     render::{
+        composition_rgb,
         sdl::{
             color_to_sdl2_rgba_color, draw_bug_chunks, draw_bug_chunks_simplified,
             draw_crc_chunks_simplified, draw_food_chunks, draw_food_chunks_simplified,
@@ -23,6 +24,48 @@ use sdl2::{
 };
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::f64::consts::PI;
+
+/// Line from each drained bug to its drainer with dots flowing towards the drainer.
+fn draw_drain_links<T>(
+    canvas: &mut sdl2::render::Canvas<Surface>,
+    environment: &Environment<T>,
+    transformation: &Matrix<Float>,
+    scale: Float,
+) {
+    const DOTS: usize = 4;
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let line_color = Color::RGBA(140, 20, 40, 160);
+    let dot_color = Color::RGB(210, 64, 84);
+    let dot_radius = (3. * scale).clamp(1., 6.) as i16;
+    for bug in environment.bugs() {
+        let Some(link) = bug.drain_link() else {
+            continue;
+        };
+        let from = transformation * &link.target_position;
+        let to = transformation * &bug.position();
+        canvas
+            .thick_line(
+                *from.x() as i16,
+                *from.y() as i16,
+                *to.x() as i16,
+                *to.y() as i16,
+                (2. * scale).clamp(1., 4.) as u8,
+                line_color,
+            )
+            .unwrap();
+        for k in 0..DOTS {
+            let t = (time * 1.5 + k as f64 / DOTS as f64).fract();
+            let x = from.x() + (to.x() - from.x()) * t;
+            let y = from.y() + (to.y() - from.y()) * t;
+            canvas
+                .filled_circle(x as i16, y as i16, dot_radius, dot_color)
+                .unwrap();
+        }
+    }
+}
 
 pub struct SdlEnvironmentRenderModel {}
 
@@ -155,12 +198,13 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     let aabb = Rect::from_center(position, size);
 
                     if view_port_rect.contains(&aabb) || view_port_rect.instersects(&aabb) {
+                        let (r, g, b) = composition_rgb(food.resources()).unwrap_or((73, 54, 87));
                         canvas
                             .filled_circle(
                                 *position.x() as i16,
                                 *position.y() as i16,
                                 (size.w().max(*size.h()) / 2.) as i16,
-                                Color::RGB(73, 54, 87),
+                                Color::RGB(r, g, b),
                             )
                             .unwrap();
                     }
@@ -203,6 +247,8 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     EnvironmentDisplayMode::SpeciesIncremental => {}
                     EnvironmentDisplayMode::SpeciesClustering => {}
                 }
+
+                draw_drain_links(&mut canvas, environment, &transformation, scale);
 
                 canvas.set_draw_color(Color::RGB(255, 183, 195));
                 for bug in environment.bugs() {
