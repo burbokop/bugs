@@ -1,9 +1,11 @@
 #![deny(unused_imports)]
 
 use app_utils::color_to_slint_rgba_f32_color;
+use bugs_lib::brain;
 use bugs_lib::color::Color;
 use bugs_lib::env_presets;
 use bugs_lib::environment::SeededEnvironment;
+use bugs_lib::genome::GeneRegion;
 use bugs_lib::math::{noneg_float, Angle, LerpIntegrator, NoNeg, Point};
 use bugs_lib::species::{Method, SpeciesId, TreeFilter};
 use bugs_lib::time_point::{StaticTimePoint, TimePoint as _};
@@ -95,6 +97,30 @@ struct State {
 /// Centers the camera on a living member of the species and selects it. Repeated calls for the
 /// same species go through its members one by one; the first one is the member nearest to the
 /// center of the view. Deselects the bug if the species has no living members.
+/// Brain view node selection: layers with incoming connections and nodes per such layer.
+const SELECTABLE_LAYERS: usize = 2;
+const SELECTABLE_NODES: usize = if brain::HIDDEN_SIZE < brain::OUTPUT_SIZE {
+    brain::HIDDEN_SIZE
+} else {
+    brain::OUTPUT_SIZE
+};
+
+/// Region code used by the gene view in main.slint to pick a gene color.
+fn gene_region_code(region: GeneRegion) -> i32 {
+    match region {
+        GeneRegion::BrainL0Weight { neuron } => (neuron % 2) as i32,
+        GeneRegion::BrainL1Weight { output } => 2 + (output % 2) as i32,
+        GeneRegion::BrainL0Bias => 4,
+        GeneRegion::BrainL1Bias => 5,
+        GeneRegion::MaxAge => 6,
+        GeneRegion::Size => 7,
+        GeneRegion::BabyChargeCapacityPerSize => 8,
+        GeneRegion::VisionRange => 9,
+        GeneRegion::Color => 10,
+        GeneRegion::Unused => 11,
+    }
+}
+
 fn jump_to_member(
     state: &mut State,
     method: Method,
@@ -519,19 +545,19 @@ pub fn main() -> Result<(), PlatformError> {
                 true
             } else if text == "w" {
                 let i = &mut state.selected_node.get_or_insert((0, 0)).1;
-                *i = (*i - 1) % 8;
+                *i = (*i + SELECTABLE_NODES - 1) % SELECTABLE_NODES;
                 true
             } else if text == "a" {
                 let i = &mut state.selected_node.get_or_insert((0, 0)).0;
-                *i = (*i - 1) % 2;
+                *i = (*i + SELECTABLE_LAYERS - 1) % SELECTABLE_LAYERS;
                 true
             } else if text == "s" {
                 let i = &mut state.selected_node.get_or_insert((0, 0)).1;
-                *i = (*i + 1) % 8;
+                *i = (*i + 1) % SELECTABLE_NODES;
                 true
             } else if text == "d" {
                 let i = &mut state.selected_node.get_or_insert((0, 0)).0;
-                *i = (*i + 1) % 2;
+                *i = (*i + 1) % SELECTABLE_LAYERS;
                 true
             } else if text == "f" {
                 state.selected_node = None;
@@ -674,6 +700,10 @@ pub fn main() -> Result<(), PlatformError> {
                             .genes
                             .iter()
                             .map(|x| *x as f32)
+                            .collect::<Vec<_>>()[..]
+                            .into(),
+                        gene_regions: (0..bug.chromosome().genes.len())
+                            .map(|i| gene_region_code(GeneRegion::of(i)))
                             .collect::<Vec<_>>()[..]
                             .into(),
                         age: bug.age(state.environment.now().clone()).unwrap() as f32,

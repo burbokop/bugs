@@ -50,7 +50,7 @@ fuzz_target!(|data: &[u8]| {
         FoodCreateInfo::generate_vec(&mut rng, -50. ..50., -50. ..50., 0. ..1., 512),
         vec![],
         vec![BugCreateInfo {
-            chromosome: Chromosome::new_random(256, (-1.)..1., &mut rng),
+            chromosome: Chromosome::new_random(bugs_lib::genome::LEN, (-1.)..1., &mut rng),
             position: (0., 0.).into(),
             rotation: Angle::from_radians(rng.random_range(0. ..(PI * 2.))),
         }],

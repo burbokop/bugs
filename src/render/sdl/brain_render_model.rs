@@ -1,4 +1,8 @@
-use bugs_lib::{brain::Brain, bug::BrainLog, utils::Float};
+use bugs_lib::{
+    brain::{self, Brain},
+    bug::BrainLog,
+    utils::Float,
+};
 use font_loader::system_fonts;
 use sdl2::{
     gfx::primitives::DrawRenderer as _,
@@ -337,7 +341,7 @@ impl BrainRenderModel for SdlBrainRenderModel {
             canvas.set_draw_color(Color::RGB(255, 183, 195));
             canvas.clear();
 
-            draw_connections::<16, 8>(
+            draw_connections::<{ brain::INPUT_SIZE }, { brain::HIDDEN_SIZE }>(
                 &mut canvas,
                 &font,
                 &brain.layers().0,
@@ -349,7 +353,7 @@ impl BrainRenderModel for SdlBrainRenderModel {
                 transform,
             );
 
-            draw_connections::<8, 8>(
+            draw_connections::<{ brain::HIDDEN_SIZE }, { brain::OUTPUT_SIZE }>(
                 &mut canvas,
                 &font,
                 &brain.layers().1,
@@ -397,10 +401,7 @@ impl BrainRenderModel for SdlBrainRenderModel {
             draw_layer_text(
                 &mut canvas,
                 &font,
-                [
-                    "E/C", "FP/", "R-F", "FS", "A", "BP/", "R-B", "a", "r", "g", "b", "BS", "B/C",
-                    "R0", "R1", "R2",
-                ],
+                brain::input::LABELS,
                 max_width,
                 selected_node,
                 -1,
@@ -411,7 +412,7 @@ impl BrainRenderModel for SdlBrainRenderModel {
             draw_layer_text(
                 &mut canvas,
                 &font,
-                ["V", "R", "RV", "BR", "R0", "R1", "R2", "R3"],
+                brain::output::LABELS,
                 max_width,
                 selected_node,
                 1,

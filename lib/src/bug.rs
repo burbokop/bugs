@@ -11,6 +11,7 @@ const EAT_FOOD_MAX_PROXIMITY: NoNeg<Float> = noneg_float(20.);
 
 use crate::chunk::Position;
 use crate::color::Color;
+use crate::genome::{self, body};
 use crate::species::{Member, Signature, SpeciesTags, Traits};
 use crate::{
     brain::{self, Brain, VerboseOutput},
@@ -50,7 +51,7 @@ mod capacity {
 pub struct BrainLog {
     pub input: brain::Input,
     pub output: brain::Output,
-    pub activations: ([Float; 16], [Float; 8], [Float; 8]),
+    pub activations: brain::Activations,
 }
 
 #[derive(Serialize)]
@@ -177,26 +178,32 @@ struct GeneticFeatures {
 
 impl GeneticFeatures {
     fn from_chromosome(chromosome: &Chromosome<Float>) -> GeneticFeatures {
-        let brain = Brain::new(&chromosome, 0..208);
-        let body_genes = &chromosome.genes[208..256];
-        let max_age =
-            Duration::from_secs_f64(body_genes[0].abs() * body_genes[1].abs() * 60. * 60. * 24.);
-        let size = body_genes[1].abs_as_noneg();
-        let baby_charge_capacity_per_size = body_genes[2].abs_as_noneg();
+        let genes = &chromosome.genes;
+        assert_eq!(genes.len(), genome::LEN);
+        let brain = Brain::new(&genes[genome::BRAIN]);
+        let max_age = Duration::from_secs_f64(
+            genes[body::MAX_AGE].abs() * genes[body::SIZE].abs() * 60. * 60. * 24.,
+        );
+        let size = genes[body::SIZE].abs_as_noneg();
+        let baby_charge_capacity_per_size =
+            genes[body::BABY_CHARGE_CAPACITY_PER_SIZE].abs_as_noneg();
         static VISION_RANGE_MUL: NoNeg<Float> = noneg_float(100.);
-        let vision_range = body_genes[3].abs_as_noneg() * VISION_RANGE_MUL;
+        let vision_range = genes[body::VISION_RANGE].abs_as_noneg() * VISION_RANGE_MUL;
         static VISION_ARC_MUL: NoNeg<Float> = noneg_float(0.1);
         let vision_half_arc = DeltaAngle::from_radians(
             noneg_float(0.5)
-                / (body_genes[3].abs_as_noneg().limited_sub(noneg_float(1.)) * VISION_ARC_MUL
+                / (genes[body::VISION_RANGE]
+                    .abs_as_noneg()
+                    .limited_sub(noneg_float(1.))
+                    * VISION_ARC_MUL
                     + noneg_float(0.5 / PI)),
         );
 
         let color = Color {
             a: 1.,
-            r: body_genes[4].rem_euclid(1.),
-            g: body_genes[5].rem_euclid(1.),
-            b: body_genes[6].rem_euclid(1.),
+            r: genes[body::COLOR.start].rem_euclid(1.),
+            g: genes[body::COLOR.start + 1].rem_euclid(1.),
+            b: genes[body::COLOR.start + 2].rem_euclid(1.),
         };
 
         let signature = Signature::new(

@@ -24,6 +24,8 @@ export struct BugBrainLog {
 export struct BugInfo  {
     id: int,
     genes: [float],
+    /// What each gene encodes, see `gene_region_code` in main.rs.
+    gene-regions: [int],
     x: float,
     y: float,
     rotation: angle,
@@ -506,37 +508,39 @@ export component MainWindow inherits Window {
             }
 
             genes-area := Rectangle {
-                for gene[index] in root.selected-bug-info.genes: Rectangle {
-                    x: mod(index, 16) * self.width;
-                    y: (index / 16) * self.height;
+                property <int> columns: 32;
+                property <int> rows: max(1, (root.selected-bug-info.genes.length / self.columns).ceil());
+                property <length> cell: min(self.width / self.columns, self.height / self.rows);
 
-                    width: min(genes-area.width, genes-area.height) / 16;
-                    height: min(genes-area.width, genes-area.height) / 16;
+                for gene[index] in root.selected-bug-info.genes: Rectangle {
+                    x: mod(index, genes-area.columns) * genes-area.cell;
+                    y: (index / genes-area.columns).floor() * genes-area.cell;
+
+                    width: genes-area.cell;
+                    height: genes-area.cell;
+
+                    property <int> region: root.selected-bug-info.gene-regions[index];
 
                     Text {
-                        font-size: min(genes-area.width, genes-area.height) / 28;
+                        font-size: genes-area.cell / 2;
                         text: (gene * 10).round() / 10;
                         color: root.inv-color (parent.background);
                     }
 
+                    // Codes are produced by `gene_region_code` in main.rs
                     background
-                        : index < 128 ? ((index / 16).floor().mod(2) == 0) ? #9b2226 : #e9d8a6   // brain (first layer connections)
-                        : index < 192 ? ((index / 16).round().mod(2) == 0) ? #bb3e03 : #94d2bd   // brain (second layer connections)
-                        : index < 200 ? #ee9b00 // brain (first layer biases)
-                        : index < 208 ? #ae2012 // brain (second layer biases)
-                        : index < 209 ? #ca6702   // max age
-                        : index < 210 ? #0a9396   // max size
-                        : index < 211 ? #005f73   // baby charge capacity per size
-                        : index < 212 ? #ffb703   // vision range
-                        : index < 215 ? #da1540   // color
-                        : #001219;                // not used
-
-                    /**
-                        0..208   - brain
-                        208      - max_age
-                        209..212 - color
-                        212..256 - not used
-                    */
+                        : self.region == 0 ? #9b2226   // brain first layer weights (even neuron)
+                        : self.region == 1 ? #e9d8a6   // brain first layer weights (odd neuron)
+                        : self.region == 2 ? #bb3e03   // brain second layer weights (even neuron)
+                        : self.region == 3 ? #94d2bd   // brain second layer weights (odd neuron)
+                        : self.region == 4 ? #ee9b00   // brain first layer biases
+                        : self.region == 5 ? #ae2012   // brain second layer biases
+                        : self.region == 6 ? #ca6702   // max age
+                        : self.region == 7 ? #0a9396   // size
+                        : self.region == 8 ? #005f73   // baby charge capacity per size
+                        : self.region == 9 ? #ffb703   // vision range
+                        : self.region == 10 ? #da1540  // color
+                        : #001219;                     // not used
                 }
             }
 

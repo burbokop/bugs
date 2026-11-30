@@ -13,47 +13,50 @@ use rand::{Rng, SeedableRng};
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
-use crate::{brain::Brain, color::Color, utils::Float};
+use crate::{
+    brain::{self, input, output, Brain},
+    color::Color,
+    utils::Float,
+};
 
 const PROBE_COUNT: usize = 24;
-/// velocity, desired rotation, rotation velocity, baby charging rate.
-/// The remaining 4 outputs of the net are not connected to anything.
-const USED_OUTPUTS: usize = 4;
+/// Only outputs that drive the body (see [`brain::output::USED`]); the rest are not connected to anything.
+const USED_OUTPUTS: usize = brain::output::USED;
 const BEHAVIOUR_LEN: usize = PROBE_COUNT * USED_OUTPUTS;
 const LOG_TRAITS_LEN: usize = 4;
 const COLOR_LEN: usize = 3;
 const SIGNATURE_LEN: usize = BEHAVIOUR_LEN + LOG_TRAITS_LEN + COLOR_LEN;
 
 /// Probe situations a bug could encounter, encoded the same way `brain::Input` is.
-static PROBES: LazyLock<Vec<[Float; 16]>> = LazyLock::new(|| {
+static PROBES: LazyLock<Vec<[Float; brain::INPUT_SIZE]>> = LazyLock::new(|| {
     let mut rng = Pcg64::seed_from_u64(0x5bec1e5);
     (0..PROBE_COUNT)
         .map(|_| {
-            let mut p = [0.; 16];
-            p[0] = rng.random(); // energy level
+            let mut p = [0.; brain::INPUT_SIZE];
+            p[input::ENERGY] = rng.random();
             if rng.random_bool(0.5) {
-                p[1] = rng.random(); // food distance
-                p[2] = rng.random_range(-0.5..0.5); // food direction
-                p[3] = rng.random(); // food relative radius
+                p[input::FOOD_DISTANCE] = rng.random();
+                p[input::FOOD_DIRECTION] = rng.random_range(-0.5..0.5);
+                p[input::FOOD_RADIUS] = rng.random();
             } else {
-                p[1] = 1.;
-                p[2] = 0.;
-                p[3] = 1.;
+                p[input::FOOD_DISTANCE] = 1.;
+                p[input::FOOD_DIRECTION] = 0.;
+                p[input::FOOD_RADIUS] = 1.;
             }
-            p[4] = rng.random(); // age
+            p[input::AGE] = rng.random();
             if rng.random_bool(0.5) {
-                p[5] = rng.random(); // bug distance
-                p[6] = rng.random_range(-0.5..0.5); // bug direction
-                p[7] = 1.; // bug color alpha
-                p[8] = rng.random(); // bug color r
-                p[9] = rng.random(); // bug color g
-                p[10] = rng.random(); // bug color b
-                p[11] = rng.random(); // bug relative radius
+                p[input::BUG_DISTANCE] = rng.random();
+                p[input::BUG_DIRECTION] = rng.random_range(-0.5..0.5);
+                p[input::BUG_COLOR_A] = 1.;
+                p[input::BUG_COLOR_R] = rng.random();
+                p[input::BUG_COLOR_G] = rng.random();
+                p[input::BUG_COLOR_B] = rng.random();
+                p[input::BUG_RADIUS] = rng.random();
             } else {
-                p[5] = 1.;
-                p[11] = 1.;
+                p[input::BUG_DISTANCE] = 1.;
+                p[input::BUG_RADIUS] = 1.;
             }
-            p[12] = rng.random(); // baby charge level
+            p[input::BABY_CHARGE] = rng.random();
             p
         })
         .collect()
@@ -86,11 +89,11 @@ impl Signature {
         let mut values = Vec::with_capacity(SIGNATURE_LEN);
         for probe in PROBES.iter() {
             let out = brain.proceed_raw(probe);
-            values.push(out[0]);
-            values.push(out[1]);
+            values.push(out[output::VELOCITY]);
+            values.push(out[output::DESIRED_ROTATION]);
             // these two are read through abs()
-            values.push(out[2].abs());
-            values.push(out[3].abs());
+            values.push(out[output::ROTATION_VELOCITY].abs());
+            values.push(out[output::BABY_CHARGING_RATE].abs());
         }
         let log = |x: Float| (x.abs() + 1e-3).ln();
         values.push(log(traits.size));

@@ -46,7 +46,7 @@ fn find_nearest_food(c: &mut Criterion) {
             FoodCreateInfo::generate_vec(&mut rng, -50. ..50., -50. ..50., 0. ..1., 1024),
             vec![],
             vec![BugCreateInfo {
-                chromosome: Chromosome::new_random(256, 1. ..1.01, &mut rng),
+                chromosome: Chromosome::new_random(bugs_lib::genome::LEN, 1. ..1.01, &mut rng),
                 position: (0., 0.).into(),
                 rotation: Angle::from_radians(rng.random_range(0. ..(PI * 2.))),
             }],
@@ -64,7 +64,7 @@ fn find_nearest_food(c: &mut Criterion) {
             FoodCreateInfo::generate_vec(&mut rng, -50. ..50., -50. ..50., 0. ..1., 16384),
             vec![],
             vec![BugCreateInfo {
-                chromosome: Chromosome::new_random(256, 1. ..1.01, &mut rng),
+                chromosome: Chromosome::new_random(bugs_lib::genome::LEN, 1. ..1.01, &mut rng),
                 position: (0., 0.).into(),
                 rotation: Angle::from_radians(rng.random_range(0. ..(PI * 2.))),
             }],
@@ -88,7 +88,7 @@ fn find_nearest_food(c: &mut Criterion) {
             ),
             vec![],
             vec![BugCreateInfo {
-                chromosome: Chromosome::new_random(256, 1. ..1.01, &mut rng),
+                chromosome: Chromosome::new_random(bugs_lib::genome::LEN, 1. ..1.01, &mut rng),
                 position: (0., 0.).into(),
                 rotation: Angle::from_radians(rng.random_range(0. ..(PI * 2.))),
             }],
