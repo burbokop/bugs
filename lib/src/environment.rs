@@ -7,9 +7,11 @@ use std::{
 };
 
 use crate::{
+    brain,
     bug::Bug,
     chunk::{ChunkIndex, ChunkedVec, Position, RawChunkIndex},
     food_source::{FoodSource, FoodSourceShape},
+    genome,
     math::{noneg_float, Angle, DeltaAngle, NoNeg, Point, Rect},
     range::Range,
     species::{Correspondence, Member as _, Method, Speciation, SpeciesId, SpeciesTags},
@@ -156,7 +158,7 @@ impl BugCreateInfo {
         r_range: RR,
     ) -> Self {
         Self {
-            chromosome: Chromosome::new_random(256, g_range, rng),
+            chromosome: Chromosome::new_random(genome::LEN, g_range, rng),
             position: (rng.random_range(x_range), rng.random_range(y_range)).into(),
             rotation: Angle::from_radians(rng.random_range(r_range)),
         }
@@ -201,6 +203,18 @@ impl FoodSourceCreateInfo {
             last_food_creation_instant,
         )
     }
+}
+
+/// Chromosome of a hand made founder: brain genes are zero except `brain`
+/// (absolute gene index, value), body genes are one.
+fn founder_chromosome(brain: &[(usize, Float)]) -> Chromosome<Float> {
+    let mut genes = vec![0.; genome::LEN];
+    genes[genome::BODY].fill(1.);
+    for (index, value) in brain {
+        assert!(genome::BRAIN.contains(index));
+        genes[*index] = *value;
+    }
+    Chromosome { genes }
 }
 
 pub(crate) enum EnvironmentRequest {
@@ -364,25 +378,15 @@ impl<T> Environment<T> {
             .into_iter()
             .map(|x| Rc::new(RefCell::new(x.create(now.clone()))))
             .collect();
-        let founder_chromosome = Chromosome {
-            genes: (0..256)
-                .map(|i| {
-                    if i == 0 {
-                        1.
-                    } else if i == 128 {
-                        2.
-                    } else if i == 128 + 8 + 8 + 8 {
-                        0.5
-                    // } else if i == 16 + 1 || i == 128 + 8 + 1 {
-                    //     2.
-                    } else if (0..208).contains(&i) {
-                        0.
-                    } else {
-                        1.
-                    }
-                })
-                .collect(),
-        };
+        let founder_chromosome = founder_chromosome(&[
+            // energy level -> hidden 0 -> velocity, baby charging rate
+            (genome::brain_l0_weight(0, brain::input::ENERGY), 1.),
+            (genome::brain_l1_weight(brain::output::VELOCITY, 0), 2.),
+            (
+                genome::brain_l1_weight(brain::output::BABY_CHARGING_RATE, 0),
+                0.5,
+            ),
+        ]);
 
         let mut result = Self {
             food: food.into_iter().collect(),
@@ -642,35 +646,25 @@ impl<T> Environment<T> {
     where
         T: Clone,
     {
-        let chromosome = Chromosome {
-            genes: (0..256)
-                .map(|i| {
-                    if i == 0 {
-                        2.
-                    } else if i == 128 {
-                        0.
-                    } else if i == 18 {
-                        2.
-                    } else if i == 137 {
-                        2.
-                    } else if i == 33 {
-                        2.
-                    } else if i == 146 {
-                        -2.
-                    } else if i == 202 {
-                        1.
-                    } else if i == 130 {
-                        2.
-                    } else if i == 128 + 8 + 8 + 8 {
-                        2. // baby charge
-                    } else if (0..208).contains(&i) {
-                        0.
-                    } else {
-                        1.
-                    }
-                })
-                .collect(),
-        };
+        let chromosome = founder_chromosome(&[
+            (genome::brain_l0_weight(0, brain::input::ENERGY), 2.),
+            (genome::brain_l0_weight(1, brain::input::FOOD_DIRECTION), 2.),
+            (genome::brain_l0_weight(2, brain::input::FOOD_DISTANCE), 2.),
+            (genome::brain_l1_weight(brain::output::VELOCITY, 2), 2.),
+            (
+                genome::brain_l1_weight(brain::output::DESIRED_ROTATION, 1),
+                2.,
+            ),
+            (
+                genome::brain_l1_weight(brain::output::ROTATION_VELOCITY, 2),
+                -2.,
+            ),
+            (genome::brain_l1_bias(brain::output::ROTATION_VELOCITY), 1.),
+            (
+                genome::brain_l1_weight(brain::output::BABY_CHARGING_RATE, 0),
+                2.,
+            ),
+        ]);
         let bug = Bug::give_birth_with_max_energy(
             &mut self.next_bug_id,
             SpeciesTags::default(),
