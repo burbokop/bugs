@@ -1,6 +1,7 @@
 use crate::{
     color::Color,
     math::{self, clamp_into_range, noneg_float, Angle, DeltaAngle, NoNeg},
+    resources::{ResourceMap, RECIPE_COUNT},
     utils::{Float, RequiredToBeInRange as _},
 };
 use simple_neural_net::{normalizers, Arr, Layer as _, Perceptron, PerceptronLayer};
@@ -16,6 +17,7 @@ pub const OUTPUT_SIZE: usize = 16;
 /// Number of genes encoding a brain. Layout (relative to the start of the brain region):
 /// first layer weights (neuron-major), second layer weights (neuron-major),
 /// first layer biases, second layer biases.
+/// A neuron computes `normalizer(sum(weight * input) - bias)`, so a bias works as a threshold.
 pub const GENES_LEN: usize =
     INPUT_SIZE * HIDDEN_SIZE + HIDDEN_SIZE * OUTPUT_SIZE + HIDDEN_SIZE + OUTPUT_SIZE;
 
@@ -44,7 +46,10 @@ pub(crate) const fn l1_bias_gene(output: usize) -> usize {
 
 /// Indices of net inputs.
 pub mod input {
-    pub const ENERGY: usize = 0;
+    use crate::resources::Resource;
+
+    /// Total amount of resources relative to capacity.
+    pub const TOTAL_FILL: usize = 0;
     pub const FOOD_DISTANCE: usize = 1;
     pub const FOOD_DIRECTION: usize = 2;
     pub const FOOD_RADIUS: usize = 3;
@@ -56,27 +61,56 @@ pub mod input {
     pub const BUG_COLOR_G: usize = 9;
     pub const BUG_COLOR_B: usize = 10;
     pub const BUG_RADIUS: usize = 11;
-    pub const BABY_CHARGE: usize = 12;
+    /// Embryo growth relative to the growth at which birth happens.
+    pub const EMBRYO_FILL: usize = 12;
+    const RESOURCE_FILL_START: usize = 13;
+    /// Growth relative to max growth.
+    pub const GROWTH_FILL: usize = RESOURCE_FILL_START + Resource::COUNT;
+    /// Fraction of the nearest food this bug can consume.
+    pub const FOOD_EDIBILITY: usize = GROWTH_FILL + 1;
+    /// 1 if somebody drained this bug during the previous step.
+    pub const BEING_DRAINED: usize = FOOD_EDIBILITY + 1;
+
+    /// Amount of `resource` relative to capacity.
+    pub const fn resource_fill(resource: Resource) -> usize {
+        RESOURCE_FILL_START + resource.index()
+    }
 
     /// Short labels for the brain view.
     pub const LABELS: [&str; super::INPUT_SIZE] = [
-        "E/C", "FP/", "R-F", "FS", "A", "BP/", "R-B", "a", "r", "g", "b", "BS", "B/C", "-", "-",
-        "-", "-", "-", "-", "-", "-", "-", "-", "-",
+        "Fil", "FP/", "R-F", "FS", "A", "BP/", "R-B", "a", "r", "g", "b", "BS", "Emb", "Hc", "Su",
+        "ATP", "Pr", "Ac", "Am", "Gr", "Ed", "Drd", "-", "-",
     ];
 }
 
 /// Indices of net outputs.
 pub mod output {
+    use crate::resources::{RecipeId, RECIPE_COUNT};
+
     pub const VELOCITY: usize = 0;
     pub const DESIRED_ROTATION: usize = 1;
     pub const ROTATION_VELOCITY: usize = 2;
     pub const BABY_CHARGING_RATE: usize = 3;
-    /// Outputs that currently affect behaviour.
-    pub const USED: usize = 4;
+    const RECIPE_RATE_START: usize = 4;
+    pub const GROWTH_RATE: usize = RECIPE_RATE_START + RECIPE_COUNT;
+    pub const DRAIN_RATE: usize = GROWTH_RATE + 1;
+    /// Outputs that affect behaviour. The rest are not connected to anything.
+    pub const USED: usize = DRAIN_RATE + 1;
+
+    /// Rate of `recipe` relative to its enzyme level.
+    pub const fn recipe_rate(recipe: RecipeId) -> usize {
+        RECIPE_RATE_START + recipe
+    }
+
+    /// Outputs read as non negative rates with `max(0, x)`.
+    /// Negative activation means "off", which lets a single neuron switch a process.
+    pub const fn is_rectified(output: usize) -> bool {
+        output >= BABY_CHARGING_RATE && output < USED
+    }
 
     /// Short labels for the brain view.
     pub const LABELS: [&str; super::OUTPUT_SIZE] = [
-        "V", "R", "RV", "BR", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-", "-",
+        "V", "R", "RV", "BR", "Dg", "Fe", "Ox", "PS", "Ca", "AA", "GI", "Drn", "-", "-", "-", "-",
     ];
 }
 
@@ -120,6 +154,19 @@ fn relative_radius_to_activation(relative_radius: NoNeg<Float>) -> Float {
     )
 }
 
+/// `part / whole` clamped into `0..=1` (0 if `whole` is 0).
+fn fraction(part: NoNeg<Float>, whole: NoNeg<Float>) -> Float {
+    if whole == noneg_float(0.) {
+        0.
+    } else {
+        (part / whole).unwrap().min(1.)
+    }
+}
+
+fn rectify(activation: Float) -> NoNeg<Float> {
+    NoNeg::wrap(activation.max(0.)).unwrap()
+}
+
 const MAX_RELATIVE_RADIUS: NoNeg<Float> = noneg_float(64.);
 const MIN_RELATIVE_RADIUS: NoNeg<Float> = noneg_float(0.);
 
@@ -133,6 +180,8 @@ pub struct FoodInfo {
     pub dst: NoNeg<Float>,
     pub direction: Angle<Float>,
     pub relative_radius: NoNeg<Float>,
+    /// Fraction of the food this bug can consume (0..=1).
+    pub edibility: NoNeg<Float>,
 }
 
 #[derive(Debug, Clone)]
@@ -145,12 +194,15 @@ pub struct BugInfo {
 
 #[derive(Debug, Clone)]
 pub struct Input {
-    pub energy_level: NoNeg<Float>,
-    pub energy_capacity: NoNeg<Float>,
+    pub resources: ResourceMap,
+    pub capacity: NoNeg<Float>,
+    pub growth: NoNeg<Float>,
+    pub max_growth: NoNeg<Float>,
+    pub embryo_growth: NoNeg<Float>,
+    pub embryo_growth_target: NoNeg<Float>,
+    pub being_drained: bool,
     pub rotation: Angle<Float>,
     pub age: NoNeg<Float>,
-    pub baby_charge_level: NoNeg<Float>,
-    pub baby_charge_capacity: NoNeg<Float>,
     pub vision_range: NoNeg<Float>,
     pub nearest_food: Option<FoodInfo>,
     pub nearest_bug: Option<BugInfo>,
@@ -164,8 +216,14 @@ pub struct Output {
     pub relative_desired_rotation: DeltaAngle<Float>,
     /// per second
     pub rotation_velocity: DeltaAngle<NoNeg<Float>>,
-    /// energy per second
+    /// Embryo charging rate relative to the max (0..=1)
     pub baby_charging_rate: NoNeg<Float>,
+    /// Rate of each recipe relative to its enzyme level (0..=1)
+    pub recipe_rates: [NoNeg<Float>; RECIPE_COUNT],
+    /// Growth investment rate relative to the max (0..=1)
+    pub growth_rate: NoNeg<Float>,
+    /// Drain rate relative to the drain strength (0..=1)
+    pub drain_rate: NoNeg<Float>,
 }
 
 pub(crate) struct VerboseOutput {
@@ -176,7 +234,13 @@ pub(crate) struct VerboseOutput {
 impl From<Input> for [Float; INPUT_SIZE] {
     fn from(value: Input) -> Self {
         let mut r = [0.; INPUT_SIZE];
-        r[input::ENERGY] = (value.energy_level / value.energy_capacity).unwrap();
+        r[input::TOTAL_FILL] = fraction(value.resources.total(), value.capacity);
+        for (resource, amount) in value.resources.iter() {
+            r[input::resource_fill(resource)] = fraction(amount, value.capacity);
+        }
+        r[input::GROWTH_FILL] = fraction(value.growth, value.max_growth);
+        r[input::EMBRYO_FILL] = fraction(value.embryo_growth, value.embryo_growth_target);
+        r[input::BEING_DRAINED] = if value.being_drained { 1. } else { 0. };
         r[input::FOOD_DISTANCE] = value
             .nearest_food
             .as_ref()
@@ -192,6 +256,11 @@ impl From<Input> for [Float; INPUT_SIZE] {
             .as_ref()
             .map(|x| relative_radius_to_activation(x.relative_radius))
             .unwrap_or(1.);
+        r[input::FOOD_EDIBILITY] = value
+            .nearest_food
+            .as_ref()
+            .map(|x| x.edibility.unwrap().min(1.))
+            .unwrap_or(0.);
         r[input::AGE] = value.age.unwrap();
         r[input::BUG_DISTANCE] = value
             .nearest_bug
@@ -214,8 +283,6 @@ impl From<Input> for [Float; INPUT_SIZE] {
             .as_ref()
             .map(|x| relative_radius_to_activation(x.relative_radius))
             .unwrap_or(1.);
-        r[input::BABY_CHARGE] =
-            value.baby_charge_level.unwrap() / value.baby_charge_capacity.unwrap();
         r.required_to_be_in_range(-1. ..=1.).unwrap()
     }
 }
@@ -226,15 +293,10 @@ impl From<Arr<Float, OUTPUT_SIZE>> for Output {
             velocity: value[output::VELOCITY] * 10.,
             relative_desired_rotation: activation_to_delta_angle(value[output::DESIRED_ROTATION]),
             rotation_velocity: activation_to_noneg_delta_angle(value[output::ROTATION_VELOCITY]),
-            baby_charging_rate: NoNeg::wrap(
-                math::fit_into_range_inclusive(
-                    value[output::BABY_CHARGING_RATE].abs(),
-                    0. ..=1.,
-                    0. ..=10.,
-                )
-                .unwrap(),
-            )
-            .unwrap(),
+            baby_charging_rate: rectify(value[output::BABY_CHARGING_RATE]),
+            recipe_rates: std::array::from_fn(|i| rectify(value[output::recipe_rate(i)])),
+            growth_rate: rectify(value[output::GROWTH_RATE]),
+            drain_rate: rectify(value[output::DRAIN_RATE]),
         }
     }
 }

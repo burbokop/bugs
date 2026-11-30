@@ -17,12 +17,12 @@ pub enum FoodSourceShape {
     Circle { radius: NoNeg<Float> },
 }
 
-/// Generates food around itself over time
+/// Generates hydrocarbon food around itself over time
 #[derive(Debug, Serialize, Deserialize)]
 pub struct FoodSource<T> {
     position: Point<Float>,
     shape: FoodSourceShape,
-    energy_range: Range<Float>,
+    amount_range: Range<Float>,
     spawn_interval: Duration,
     last_food_creation_instant: T,
 }
@@ -39,14 +39,14 @@ impl<T> FoodSource<T> {
     pub(crate) fn new(
         position: Point<Float>,
         shape: FoodSourceShape,
-        energy_range: Range<Float>,
+        amount_range: Range<Float>,
         spawn_interval: Duration,
         last_food_creation_instant: T,
     ) -> Self {
         Self {
             position,
             shape,
-            energy_range,
+            amount_range,
             spawn_interval,
             last_food_creation_instant,
         }
@@ -71,24 +71,24 @@ impl<T> FoodSource<T> {
                         rng,
                         sample_range_from_range(rect.x_range()),
                         sample_range_from_range(rect.y_range()),
-                        sample_range_from_range(self.energy_range),
+                        sample_range_from_range(self.amount_range),
                     )));
                 }
                 FoodSourceShape::Circle { radius } => {
                     let r = rng.random_range(0. ..radius.unwrap());
-                    requests.push(EnvironmentRequest::PlaceFood(FoodCreateInfo {
-                        position: Complex::from_polar(
+                    requests.push(EnvironmentRequest::PlaceFood(FoodCreateInfo::hydrocarbon(
+                        Complex::from_polar(
                             r,
                             Angle::from_radians(rng.random_range(0. ..(PI * 2.))),
                         )
                         .into_cartesian(),
-                        energy: NoNeg::wrap(map_into_range_inclusive(
+                        NoNeg::wrap(map_into_range_inclusive(
                             r,
                             0. ..=radius.unwrap(),
-                            rng.random_range(sample_range_from_range(self.energy_range))..=0.,
+                            rng.random_range(sample_range_from_range(self.amount_range))..=0.,
                         ))
                         .unwrap(),
-                    }));
+                    )));
                 }
             }
         }
