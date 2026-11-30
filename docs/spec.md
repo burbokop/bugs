@@ -4,7 +4,7 @@ Legend:
 * ☐ - not yet done
 * ☑ - done
 
-### Resources ☐
+### Resources ☑
 - Each bug has resources map (key: resource enum, value: non negative number) instead of energy value.
 - There are genes that allow consumption of certain resources from environment
 - There are genes that allow convertion of certain resources into another.
@@ -127,7 +127,7 @@ Heat is not stored; the heat rate is displayed.
 - growth investment runs when there is protein;
 - embryo charging starts when the bug is almost grown up.
 
-They expel acetate and ammonia. Their acetate oxidation output is already wired, but the enzyme gene is 0, so a single mutation unlocks full respiration.
+Both founders also steer towards visible food. They expel acetate and ammonia. Their acetate oxidation output is already wired, but the enzyme gene is 0, so a single mutation unlocks full respiration.
 
 Physiology constants live in `bug::physiology`. To tune them, use `cargo test --release -p bugs-lib print_population -- --ignored --nocapture`, which prints population and metabolism statistics.
 
