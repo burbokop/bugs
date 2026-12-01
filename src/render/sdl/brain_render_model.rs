@@ -1,9 +1,9 @@
+use crate::render::sdl::monospace_font_bytes;
 use bugs_lib::{
     brain::{self, Brain},
     bug::BrainLog,
     utils::Float,
 };
-use font_loader::system_fonts;
 use sdl2::{
     gfx::primitives::DrawRenderer as _,
     pixels::Color,
@@ -389,11 +389,15 @@ fn draw_connections<const INPUT_SIZE: usize, const OUTPUT_SIZE: usize>(
     }
 }
 
-pub struct SdlBrainRenderModel {}
+pub struct SdlBrainRenderModel {
+    font_bytes: Vec<u8>,
+}
 
 impl Default for SdlBrainRenderModel {
     fn default() -> Self {
-        Self {}
+        Self {
+            font_bytes: monospace_font_bytes(),
+        }
     }
 }
 
@@ -407,15 +411,7 @@ impl BrainRenderModel for SdlBrainRenderModel {
         view: ViewZoom,
         hover: Option<(f32, f32)>,
     ) {
-        let mut property = system_fonts::FontPropertyBuilder::new().monospace().build();
-        let sysfonts = system_fonts::query_specific(&mut property);
-        let font_bytes = system_fonts::get(
-            &system_fonts::FontPropertyBuilder::new()
-                .family(sysfonts.first().unwrap())
-                .build(),
-        )
-        .unwrap();
-        let rwops = RWops::from_bytes(&font_bytes.0[..]).unwrap();
+        let rwops = RWops::from_bytes(&self.font_bytes[..]).unwrap();
 
         let ttf_context = sdl2::ttf::init().map_err(|e| e.to_string()).unwrap();
 
@@ -441,7 +437,7 @@ impl BrainRenderModel for SdlBrainRenderModel {
         // tooltips keep their size regardless of zoom
         let tooltip_font = ttf_context
             .load_font_from_rwops(
-                RWops::from_bytes(&font_bytes.0[..]).unwrap(),
+                RWops::from_bytes(&self.font_bytes[..]).unwrap(),
                 unzoomed
                     .length(TOOLTIP_FONT_SIZE)
                     .max(MIN_TOOLTIP_FONT_PX)

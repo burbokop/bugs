@@ -76,6 +76,7 @@ impl<T> Error for NegError<T> where T: Debug {}
 // }
 
 impl<T> NoNeg<T> {
+    #[inline]
     pub(crate) fn wrap(value: T) -> Result<Self, NegError<T>>
     where
         T: IsNeg,
@@ -89,6 +90,7 @@ impl<T> NoNeg<T> {
         }
     }
 
+    #[inline]
     pub fn unwrap(self) -> T {
         self.value
     }
@@ -250,6 +252,7 @@ pub(crate) const fn noneg_f64(value: f64) -> NoNeg<f64> {
     NoNeg { value }
 }
 
+#[inline(always)]
 pub const fn noneg_float(value: Float) -> NoNeg<Float> {
     assert!(value >= 0.);
     NoNeg { value }

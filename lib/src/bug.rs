@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::chunk::Position;
 use crate::color::Color;
 use crate::genome::{self, body};
-use crate::resources::{Resource, ResourceMap, RECIPES, RECIPE_COUNT};
+use crate::resources::{Resource, ResourceMap, RECIPES, RECIPE_COUNT, RECIPE_HEAT_PER_UNIT};
 use crate::species::{Member, Signature, SpeciesTags, Traits};
 use crate::{
     brain::{self, Brain, VerboseOutput},
@@ -237,6 +237,9 @@ struct Phenotype {
     drain_strength: NoNeg<Float>,
     /// ATP per second per unit of size needed to maintain enzymes, consumption and drain.
     upkeep_per_size: NoNeg<Float>,
+    /// Bit `r.index()` is set for every resource `r` this phenotype can consume
+    /// (see [`ResourceMap::presence_mask`]).
+    diet_mask: u8,
 }
 
 impl Phenotype {
@@ -298,6 +301,9 @@ impl Phenotype {
             enzymes: std::array::from_fn(|i| ability(body::ENZYME.start + i)),
             drain_strength: ability(body::DRAIN),
             // disabled abilities cost nothing
+            diet_mask: (0..Resource::COUNT).fold(0, |mask, i| {
+                mask | (((ability(body::CONSUMPTION.start + i) > noneg_float(0.)) as u8) << i)
+            }),
             upkeep_per_size: {
                 let sum = |range: std::ops::Range<usize>| {
                     range.fold(noneg_float(0.), |acc, i| acc + ability(i))
@@ -643,8 +649,11 @@ impl<T> Bug<T> {
     }
 
     /// Whether this bug can see and eat `food`.
+    /// Hot: called for every food item in vision range of every bug on every step, so it only
+    /// compares bit masks instead of computing [`Self::edibility`].
     pub(crate) fn can_eat(&self, food: &Food) -> bool {
-        food.emitter() != Some(self.id) && self.edibility(food) > noneg_float(0.)
+        food.resources().presence_mask() & self.phenotype.diet_mask != 0
+            && food.emitter() != Some(self.id)
     }
 
     pub(crate) fn give_birth(
@@ -979,7 +988,7 @@ impl<T> Bug<T> {
                 * t;
             let done = recipe.run(&mut self.body.resources, units);
             log.recipe_units[i] = done.unwrap();
-            log.heat += (done * recipe.heat_per_unit()).unwrap();
+            log.heat += (done * RECIPE_HEAT_PER_UNIT[i]).unwrap();
         }
 
         /* basal metabolism. What can't be paid with ATP is burned from growth */
@@ -1382,6 +1391,19 @@ mod tests {
         // the embryo is hit too, the body is not
         assert_ne!(bug.embryo().unwrap().chromosome.genes, embryo_genes);
         assert_eq!(*bug.body(), body);
+    }
+
+    #[test]
+    fn diet_mask_matches_edibility() {
+        let mut genes = vec![1.; genome::LEN];
+        genes[body::consumption(Resource::Sugar)] = -0.5;
+        genes[body::consumption(Resource::Ammonia)] = 0.;
+        let p = Phenotype::from_genes(&genes);
+        for r in Resource::ALL {
+            let food = ResourceMap::single(r, noneg_float(1.));
+            let by_mask = food.presence_mask() & p.diet_mask != 0;
+            assert_eq!(by_mask, p.edibility(&food) > noneg_float(0.), "{r:?}");
+        }
     }
 
     #[test]

@@ -965,6 +965,14 @@ pub mod benchmark_internals {
     pub fn find_bug_by_id<T>(env: &Environment<T>, id: usize) -> Option<Rc<RefCell<Bug<T>>>> {
         env.bugs.iter().find(|b| b.borrow().id() == id).cloned()
     }
+
+    /// Raw forward pass of a bug's neural net.
+    pub fn brain_forward<T>(
+        bug: &Bug<T>,
+        input: &[crate::utils::Float; crate::brain::INPUT_SIZE],
+    ) -> [crate::utils::Float; crate::brain::OUTPUT_SIZE] {
+        bug.brain().proceed_raw(input)
+    }
 }
 
 #[cfg(test)]

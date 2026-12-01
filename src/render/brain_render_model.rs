@@ -1,7 +1,7 @@
 use bugs_lib::{brain::Brain, bug::BrainLog};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-use crate::render::ViewZoom;
+use crate::render::{FrameBuffers, ViewZoom};
 
 pub trait BrainRenderModel {
     fn render(
@@ -16,14 +16,14 @@ pub trait BrainRenderModel {
 }
 
 pub struct BrainRenderer {
-    buffer: SharedPixelBuffer<Rgba8Pixel>,
+    buffers: FrameBuffers,
     model: Box<dyn BrainRenderModel>,
 }
 
 impl BrainRenderer {
     pub(crate) fn new<Model: BrainRenderModel + 'static>(model: Model) -> Self {
         Self {
-            buffer: SharedPixelBuffer::new(0, 0),
+            buffers: Default::default(),
             model: Box::new(model),
         }
     }
@@ -38,15 +38,12 @@ impl BrainRenderer {
         requested_canvas_width: u32,
         requested_canvas_height: u32,
     ) -> Image {
-        if self.buffer.width() != requested_canvas_width
-            || self.buffer.height() != requested_canvas_height
-        {
-            self.buffer = SharedPixelBuffer::new(requested_canvas_width, requested_canvas_height);
-        }
-
+        let buffer = self
+            .buffers
+            .next(requested_canvas_width, requested_canvas_height);
         self.model
-            .render(&mut self.buffer, brain, log, selected_node, view, hover);
+            .render(buffer, brain, log, selected_node, view, hover);
 
-        Image::from_rgba8(self.buffer.clone())
+        Image::from_rgba8(buffer.clone())
     }
 }

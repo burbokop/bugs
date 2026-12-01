@@ -719,6 +719,7 @@ dependencies = [
  "rand_pcg",
  "rand_seeder",
  "serde",
+ "serde_json",
  "simple_neural_net",
 ]
 
