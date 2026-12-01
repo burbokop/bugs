@@ -49,8 +49,12 @@ Constraints on the recipe graph (checked by tests):
 - Size is proportional to growth.
 - Resource capacity (the total of the map) is `K * growth`, with `K` a global constant, not a gene. Because capacity is linear, splitting an embryo into equal twins always gives valid bodies.
 - If growth shrinks (drain) and the map exceeds capacity, the excess is expelled.
-- Basal metabolism costs ATP in proportion to size. While it can't be paid, the bug starves: it burns growth at a fixed rate that doesn't depend on size, so a starving bug dies in bounded time.
+- Basal metabolism costs ATP in proportion to size. It also includes the upkeep of metabolic machinery: every enzyme level, consumption gene and drain strength costs ATP per second (times size) whether it is used or not. This creates pressure to drop unused pathways, like real organisms paying for tissue and organs, and keeps these genes from growing without bound. The upkeep constants are in `bug::physiology`. While it can't be paid, the bug starves: it burns growth at a fixed rate that doesn't depend on size, so a starving bug dies in bounded time.
 - A bug dies when it reaches max age or when its growth falls below a minimum.
+
+**Gene interpretation.** Mutation treats all genes the same, and genes may become negative.
+- Ability genes (enzyme levels, consumption rates, drain strength) are read as `max(0, x)`: a negative value switches the ability off, and a disabled ability costs no upkeep. Loss-of-function mutations are therefore possible, and a silenced gene drifts freely until a mutation switches it back on.
+- All other genes are read as `abs(x)`, because their sign has no meaning.
 
 **Genes** (named layout in `lib/src/genome.rs`):
 - max size: the max growth storage
@@ -76,7 +80,9 @@ Constraints on the recipe graph (checked by tests):
   - rate of each recipe (fraction of the enzyme level)
   - growth investment rate
   - drain rate
-- Rate outputs (embryo charging, recipes, growth, drain) are read as `max(0, x)`, so a negative activation switches a process off.
+  - expel rate (how eagerly waste is expelled)
+- Rate outputs (recipes, growth, drain) are read as `max(0, x)`, so a negative activation switches a process off.
+- The embryo charging output is signed: positive charges the embryo, negative reabsorbs it.
 - Note: neuron biases are subtracted, so they act as thresholds.
 
 **Food.**
@@ -86,6 +92,8 @@ Constraints on the recipe graph (checked by tests):
 - A corpse is dropped as one pellet containing everything: the resource map, growth (as protein) and the embryo.
 
 **Waste.** For each resource, a waste gene sets a threshold as a fraction of capacity. Anything above the threshold is expelled. A threshold ≥ 1 means "never expel".
+- The net's expel output (0..1) scales the thresholds of waste resources by `1 − expel`. At 0, genes alone decide; at 1, everything genes mark as waste is expelled.
+- Genes decide which resources are waste and the net decides when: resources with a gene threshold ≥ 1 are never expelled, regardless of the output.
 
 **Babies.** The parent carries an embryo, which has its own body (growth + resource map) and its own chromosome.
 - The embryo's chromosome is mutated once at conception (the first charge), so the child's genes are known while charging.
@@ -95,6 +103,7 @@ Constraints on the recipe graph (checked by tests):
   - Whatever doesn't fit stays in the parent.
 - Twins: `n = clamp(birth target / child newborn growth, 1, MAX_TWINS)`. Embryo growth is capped at `n * min(target / n, child max growth)`.
 - When the cap is reached, `n` twins are born and the embryo is split equally between them.
+- A negative charging rate reabsorbs the embryo instead. Its growth (as protein) and provisions move back into the parent's map, taken proportionally, limited by the parent's capacity, and with heat loss. An emptied embryo is aborted, and the next positive charge conceives a new one. This lets a bug survive when resources are scarce.
 - When the parent dies, the embryo's resources and growth are expelled with the corpse.
 
 **Drain.**
@@ -125,7 +134,7 @@ Heat is not stored; the heat rate is displayed.
 - fermentation runs when ATP is low;
 - protein synthesis runs when there is spare ATP;
 - growth investment runs when there is protein;
-- embryo charging starts when the bug is almost grown up.
+- embryo charging starts when the bug is almost grown up. Below that, the same neuron makes them reabsorb the embryo, so a starving, shrinking bug eats its embryo.
 
 Both founders also steer towards visible food. They expel acetate and ammonia. Their acetate oxidation output is already wired, but the enzyme gene is 0, so a single mutation unlocks full respiration.
 

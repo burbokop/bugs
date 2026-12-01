@@ -19,12 +19,14 @@ pub(crate) enum EnvironmentDisplayMode {
     /// Bugs colored by how much their species differs from the selected bug's species.
     SpeciesIncremental,
     SpeciesClustering,
+    /// Bugs (and bug chunks when zoomed out) colored by what they can eat.
+    Diet,
 }
 
 impl EnvironmentDisplayMode {
     pub(crate) fn prev(self) -> Self {
         match self {
-            EnvironmentDisplayMode::Optic => EnvironmentDisplayMode::SpeciesClustering,
+            EnvironmentDisplayMode::Optic => EnvironmentDisplayMode::Diet,
             EnvironmentDisplayMode::Crc => EnvironmentDisplayMode::Optic,
             EnvironmentDisplayMode::CrcChunks => EnvironmentDisplayMode::Crc,
             EnvironmentDisplayMode::FoodChunks => EnvironmentDisplayMode::CrcChunks,
@@ -32,6 +34,7 @@ impl EnvironmentDisplayMode {
             EnvironmentDisplayMode::FoodAndBugChunks => EnvironmentDisplayMode::BugChunks,
             EnvironmentDisplayMode::SpeciesIncremental => EnvironmentDisplayMode::FoodAndBugChunks,
             EnvironmentDisplayMode::SpeciesClustering => EnvironmentDisplayMode::SpeciesIncremental,
+            EnvironmentDisplayMode::Diet => EnvironmentDisplayMode::SpeciesClustering,
         }
     }
 
@@ -44,7 +47,8 @@ impl EnvironmentDisplayMode {
             EnvironmentDisplayMode::BugChunks => EnvironmentDisplayMode::FoodAndBugChunks,
             EnvironmentDisplayMode::FoodAndBugChunks => EnvironmentDisplayMode::SpeciesIncremental,
             EnvironmentDisplayMode::SpeciesIncremental => EnvironmentDisplayMode::SpeciesClustering,
-            EnvironmentDisplayMode::SpeciesClustering => EnvironmentDisplayMode::Optic,
+            EnvironmentDisplayMode::SpeciesClustering => EnvironmentDisplayMode::Diet,
+            EnvironmentDisplayMode::Diet => EnvironmentDisplayMode::Optic,
         }
     }
 

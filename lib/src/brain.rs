@@ -81,6 +81,34 @@ pub mod input {
         "Fil", "FP/", "R-F", "FS", "A", "BP/", "R-B", "a", "r", "g", "b", "BS", "Emb", "Hc", "Su",
         "ATP", "Pr", "Ac", "Am", "Gr", "Ed", "Drd", "-", "-",
     ];
+
+    /// Full names for the brain view, in the same order as [`LABELS`].
+    pub const NAMES: [&str; super::INPUT_SIZE] = [
+        "total fill: all resources / capacity",
+        "distance to nearest edible food / vision range",
+        "direction to nearest edible food (relative to rotation)",
+        "radius of nearest edible food relative to eat range",
+        "age / max age",
+        "distance to nearest bug / vision range",
+        "direction to nearest bug (relative to rotation)",
+        "color of nearest bug: alpha",
+        "color of nearest bug: red",
+        "color of nearest bug: green",
+        "color of nearest bug: blue",
+        "eat range of nearest bug relative to own",
+        "embryo fill: embryo growth / birth target",
+        "hydrocarbon / capacity",
+        "sugar / capacity",
+        "ATP / capacity",
+        "protein / capacity",
+        "acetate / capacity",
+        "ammonia / capacity",
+        "growth fill: growth / max growth",
+        "edibility: part of nearest food this bug can consume",
+        "being drained (1 if drained during previous step)",
+        "unused",
+        "unused",
+    ];
 }
 
 /// Indices of net outputs.
@@ -94,8 +122,10 @@ pub mod output {
     const RECIPE_RATE_START: usize = 4;
     pub const GROWTH_RATE: usize = RECIPE_RATE_START + RECIPE_COUNT;
     pub const DRAIN_RATE: usize = GROWTH_RATE + 1;
+    /// How eagerly waste is expelled: scales waste thresholds by `1 - x`.
+    pub const EXPEL_RATE: usize = DRAIN_RATE + 1;
     /// Outputs that affect behaviour. The rest are not connected to anything.
-    pub const USED: usize = DRAIN_RATE + 1;
+    pub const USED: usize = EXPEL_RATE + 1;
 
     /// Rate of `recipe` relative to its enzyme level.
     pub const fn recipe_rate(recipe: RecipeId) -> usize {
@@ -105,12 +135,32 @@ pub mod output {
     /// Outputs read as non negative rates with `max(0, x)`.
     /// Negative activation means "off", which lets a single neuron switch a process.
     pub const fn is_rectified(output: usize) -> bool {
-        output >= BABY_CHARGING_RATE && output < USED
+        output >= RECIPE_RATE_START && output < USED
     }
 
     /// Short labels for the brain view.
     pub const LABELS: [&str; super::OUTPUT_SIZE] = [
-        "V", "R", "RV", "BR", "Dg", "Fe", "Ox", "PS", "Ca", "AA", "GI", "Drn", "-", "-", "-", "-",
+        "V", "R", "RV", "BR", "Dg", "Fe", "Ox", "PS", "Ca", "AA", "GI", "Drn", "Exp", "-", "-", "-",
+    ];
+
+    /// Full names for the brain view, in the same order as [`LABELS`].
+    pub const NAMES: [&str; super::OUTPUT_SIZE] = [
+        "velocity",
+        "desired rotation (relative to current)",
+        "rotation velocity",
+        "embryo charging rate (negative reabsorbs the embryo)",
+        "digestion rate",
+        "fermentation rate",
+        "acetate oxidation rate",
+        "protein synthesis rate",
+        "catabolism rate",
+        "ammonia assimilation rate",
+        "growth investment rate",
+        "drain rate",
+        "expel rate (scales waste thresholds)",
+        "unused",
+        "unused",
+        "unused",
     ];
 }
 
@@ -216,14 +266,18 @@ pub struct Output {
     pub relative_desired_rotation: DeltaAngle<Float>,
     /// per second
     pub rotation_velocity: DeltaAngle<NoNeg<Float>>,
-    /// Embryo charging rate relative to the max (0..=1)
-    pub baby_charging_rate: NoNeg<Float>,
+    /// Embryo charging rate relative to the max (-1..=1).
+    /// Negative means reabsorbing the embryo back into the parent.
+    pub baby_charging_rate: Float,
     /// Rate of each recipe relative to its enzyme level (0..=1)
     pub recipe_rates: [NoNeg<Float>; RECIPE_COUNT],
     /// Growth investment rate relative to the max (0..=1)
     pub growth_rate: NoNeg<Float>,
     /// Drain rate relative to the drain strength (0..=1)
     pub drain_rate: NoNeg<Float>,
+    /// How eagerly waste is expelled (0..=1): 0 - at waste thresholds set by genes,
+    /// 1 - everything that genes mark as waste.
+    pub expel_rate: NoNeg<Float>,
 }
 
 pub(crate) struct VerboseOutput {
@@ -293,10 +347,11 @@ impl From<Arr<Float, OUTPUT_SIZE>> for Output {
             velocity: value[output::VELOCITY] * 10.,
             relative_desired_rotation: activation_to_delta_angle(value[output::DESIRED_ROTATION]),
             rotation_velocity: activation_to_noneg_delta_angle(value[output::ROTATION_VELOCITY]),
-            baby_charging_rate: rectify(value[output::BABY_CHARGING_RATE]),
+            baby_charging_rate: value[output::BABY_CHARGING_RATE],
             recipe_rates: std::array::from_fn(|i| rectify(value[output::recipe_rate(i)])),
             growth_rate: rectify(value[output::GROWTH_RATE]),
             drain_rate: rectify(value[output::DRAIN_RATE]),
+            expel_rate: NoNeg::wrap(value[output::EXPEL_RATE].clamp(0., 1.)).unwrap(),
         }
     }
 }
@@ -358,5 +413,25 @@ impl Brain {
             output: r1.clone().into(),
             activations: (i, *r0, *r1),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::{Resource, RECIPES};
+
+    #[test]
+    fn full_names_match_slots() {
+        for r in Resource::ALL {
+            assert!(input::NAMES[input::resource_fill(r)].starts_with(r.name()));
+        }
+        for (i, recipe) in RECIPES.iter().enumerate() {
+            assert!(output::NAMES[output::recipe_rate(i)].starts_with(recipe.name));
+        }
+        assert!(input::NAMES[input::GROWTH_FILL].starts_with("growth"));
+        assert!(input::NAMES[input::BEING_DRAINED].starts_with("being drained"));
+        assert!(output::NAMES[output::EXPEL_RATE].starts_with("expel"));
+        assert!(output::NAMES[output::USED..].iter().all(|n| *n == "unused"));
     }
 }

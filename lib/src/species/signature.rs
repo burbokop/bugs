@@ -103,7 +103,9 @@ impl Signature {
             values.push(out[output::DESIRED_ROTATION]);
             // read through abs()
             values.push(out[output::ROTATION_VELOCITY].abs());
-            for o in output::BABY_CHARGING_RATE..output::USED {
+            // signed: negative reabsorbs the embryo
+            values.push(out[output::BABY_CHARGING_RATE]);
+            for o in output::BABY_CHARGING_RATE + 1..output::USED {
                 debug_assert!(output::is_rectified(o));
                 values.push(out[o].max(0.));
             }

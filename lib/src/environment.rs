@@ -768,9 +768,7 @@ impl<T> Environment<T> {
             .iter_mut()
             .filter_map(|x| x.try_borrow_mut().ok())
             .filter(|bug| (center - bug.position()).len() < radius.unwrap())
-            .for_each(|mut bug| {
-                bug.chromosome_mut().mutate(|_, _| 0.001..1., 1., rng);
-            });
+            .for_each(|mut bug| bug.irradiate(rng));
     }
 
     pub fn add_food<R: RngCore>(&mut self, center: Point<Float>, rng: &mut R) {
@@ -1184,6 +1182,9 @@ mod calibration {
                 let mut embryos = 0;
                 let mut recipes = [0.; crate::resources::RECIPE_COUNT];
                 let (mut heat, mut starvation, mut intake, mut drainers) = (0., 0., 0., 0);
+                let mut enzymes = [0.; crate::resources::RECIPE_COUNT];
+                let mut consumption = [0.; Resource::COUNT];
+                let mut upkeep = 0.;
                 for bug in env.bugs() {
                     resources.add_map(bug.resources());
                     size += bug.size().unwrap();
@@ -1196,6 +1197,13 @@ mod calibration {
                     starvation += log.starvation;
                     intake += log.intake.total().unwrap();
                     drainers += bug.drain_link().is_some() as usize;
+                    for (i, e) in enzymes.iter_mut().enumerate() {
+                        *e += bug.enzyme_level(i).unwrap();
+                    }
+                    for r in Resource::ALL {
+                        consumption[r.index()] += bug.consumption_rate(r).unwrap();
+                    }
+                    upkeep += log.upkeep;
                 }
                 let mut food = ResourceMap::default();
                 for f in env.food() {
@@ -1231,6 +1239,21 @@ mod calibration {
                         .join(" ")
                 );
                 println!("    food total: {}", fmt(&food, 1.));
+                println!(
+                    "    avg genes: upkeep={:.5}/s enzymes: {} consumption: {}",
+                    upkeep / n,
+                    RECIPES
+                        .iter()
+                        .zip(enzymes)
+                        .map(|(r, e)| format!("{}={:.2}", r.name, e / n))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    Resource::ALL
+                        .iter()
+                        .map(|r| format!("{}={:.2}", r.name(), consumption[r.index()] / n))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
                 let _ = Resource::ALL;
                 if env.bugs_count() == 0 {
                     break;

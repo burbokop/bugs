@@ -43,6 +43,12 @@ pub mod physiology {
     pub const STARVATION_GROWTH_RATE: NoNeg<Float> = noneg_float(0.02);
 
     pub const BASAL_ATP_PER_SIZE: NoNeg<Float> = noneg_float(0.001);
+    /// Upkeep of metabolic machinery, paid with basal metabolism whether it is used or not:
+    /// ATP per second per unit of gene value per unit of size. Creates pressure to drop unused
+    /// pathways and keeps gene values from growing without bound.
+    pub const ENZYME_UPKEEP: NoNeg<Float> = noneg_float(0.0002);
+    pub const CONSUMPTION_UPKEEP: NoNeg<Float> = noneg_float(0.0001);
+    pub const DRAIN_UPKEEP: NoNeg<Float> = noneg_float(0.0002);
     pub const MOTION_ATP_PER_DISTANCE_PER_SIZE: NoNeg<Float> = noneg_float(0.0005);
     pub const ROTATION_ATP_PER_RADIAN_PER_SIZE: NoNeg<Float> = noneg_float(0.0005);
 
@@ -63,6 +69,8 @@ pub mod physiology {
     pub const NEWBORN_GROWTH_PER_GENE: NoNeg<Float> = noneg_float(2.5);
     pub const MIN_NEWBORN_GROWTH: NoNeg<Float> = noneg_float(0.05);
     pub const MAX_TWINS: usize = 8;
+    /// An embryo with less than this left after reabsorbing is aborted.
+    pub const EMPTY_EMBRYO: NoNeg<Float> = noneg_float(1e-6);
 
     /// Expelled resources are dropped as a pellet once there is at least this much of them.
     pub const PELLET_MIN: NoNeg<Float> = noneg_float(0.5);
@@ -190,8 +198,12 @@ pub struct ReactorLog {
     pub growth: Float,
     /// Resources moved into the embryo.
     pub embryo: Float,
-    /// ATP spent on basal metabolism and motion.
+    /// Resources taken back from the embryo (growth as protein).
+    pub embryo_reabsorbed: Float,
+    /// ATP spent on basal metabolism (including machinery upkeep) and motion.
     pub atp_spent: Float,
+    /// Part of basal metabolism needed for machinery upkeep (enzymes, consumption, drain).
+    pub upkeep: Float,
     /// Growth burned because of lack of ATP.
     pub starvation: Float,
     pub heat: Float,
@@ -223,12 +235,18 @@ struct Phenotype {
     waste_threshold: [NoNeg<Float>; Resource::COUNT],
     enzymes: [NoNeg<Float>; RECIPE_COUNT],
     drain_strength: NoNeg<Float>,
+    /// ATP per second per unit of size needed to maintain enzymes, consumption and drain.
+    upkeep_per_size: NoNeg<Float>,
 }
 
 impl Phenotype {
     fn from_genes(genes: &[Float]) -> Self {
         assert_eq!(genes.len(), genome::LEN);
+        // Genes of abilities (enzymes, consumption, drain) are read as `max(0, x)`: a negative
+        // value switches the ability off. For other genes the sign has no meaning, they are read
+        // as `abs(x)`. Mutation treats all genes the same.
         let g = |i: usize| genes[i].abs_as_noneg();
+        let ability = |i: usize| NoNeg::wrap(genes[i].max(0.)).unwrap();
 
         let max_age = Duration::from_secs_f64(
             genes[body::MAX_AGE].abs() * genes[body::SIZE].abs() * 60. * 60. * 24.,
@@ -275,10 +293,19 @@ impl Phenotype {
             embryo_growth_share: NoNeg::wrap(genes[body::EMBRYO_GROWTH_SHARE].abs().min(1.))
                 .unwrap(),
             provision,
-            consumption: std::array::from_fn(|i| g(body::CONSUMPTION.start + i)),
+            consumption: std::array::from_fn(|i| ability(body::CONSUMPTION.start + i)),
             waste_threshold: std::array::from_fn(|i| g(body::WASTE_THRESHOLD.start + i)),
-            enzymes: std::array::from_fn(|i| g(body::ENZYME.start + i)),
-            drain_strength: g(body::DRAIN),
+            enzymes: std::array::from_fn(|i| ability(body::ENZYME.start + i)),
+            drain_strength: ability(body::DRAIN),
+            // disabled abilities cost nothing
+            upkeep_per_size: {
+                let sum = |range: std::ops::Range<usize>| {
+                    range.fold(noneg_float(0.), |acc, i| acc + ability(i))
+                };
+                sum(body::ENZYME) * ENZYME_UPKEEP
+                    + sum(body::CONSUMPTION) * CONSUMPTION_UPKEEP
+                    + ability(body::DRAIN) * DRAIN_UPKEEP
+            },
         }
     }
 
@@ -471,8 +498,19 @@ impl<T> Bug<T> {
         &self.chromosome
     }
 
-    pub(crate) fn chromosome_mut(&mut self) -> &mut Chromosome<Float> {
-        &mut self.chromosome
+    /// Strongly mutates every gene of this bug and of its embryo (if any). Takes effect
+    /// immediately: traits, brain and signature are recomputed. The body (growth, resources)
+    /// and species tags stay as they are.
+    pub(crate) fn irradiate<R: RngCore>(&mut self, rng: &mut R) {
+        self.chromosome.mutate(|_, _| 0.001..1., 1., rng);
+        if let Some(embryo) = &mut self.embryo {
+            embryo.chromosome.mutate(|_, _| 0.001..1., 1., rng);
+        }
+        let features = GeneticFeatures::from_chromosome(&self.chromosome);
+        self.crc = self.chromosome.genes.iter().sum();
+        self.signature = features.signature;
+        self.brain = features.brain;
+        self.phenotype = features.phenotype;
     }
 
     pub fn brain(&self) -> &Brain {
@@ -523,9 +561,25 @@ impl<T> Bug<T> {
         self.embryo.as_ref()
     }
 
+    /// Expelled resources (waste, overflow, drained) not yet dropped as a pellet.
+    /// A pellet is dropped once their total reaches [`physiology::PELLET_MIN`].
+    pub fn pending_expelled(&self) -> &ResourceMap {
+        &self.expelled
+    }
+
     /// Whether this bug is able to consume `resource` from food.
     pub fn consumes(&self, resource: Resource) -> bool {
         self.phenotype.consumption[resource.index()] > noneg_float(0.)
+    }
+
+    /// Consumption gene value of `resource` (0 means it can't be consumed).
+    pub fn consumption_rate(&self, resource: Resource) -> NoNeg<Float> {
+        self.phenotype.consumption[resource.index()]
+    }
+
+    /// ATP per second this bug pays to maintain its metabolic machinery.
+    pub fn upkeep(&self) -> NoNeg<Float> {
+        self.phenotype.upkeep_per_size * self.size()
     }
 
     pub fn enzyme_level(&self, recipe: usize) -> NoNeg<Float> {
@@ -535,6 +589,21 @@ impl<T> Bug<T> {
     /// Fraction of capacity above which `resource` is expelled (>= 1 means never).
     pub fn waste_threshold(&self, resource: Resource) -> NoNeg<Float> {
         self.phenotype.waste_threshold[resource.index()]
+    }
+
+    /// Amount of `resource` above which it is currently expelled (genes scaled by the last expel
+    /// output of the net). `None` if genes never expel it.
+    pub fn expel_threshold(&self, resource: Resource) -> Option<NoNeg<Float>> {
+        let gene = self.phenotype.waste_threshold[resource.index()];
+        if gene >= noneg_float(1.) {
+            return None;
+        }
+        let expel = self
+            .last_brain_log
+            .as_ref()
+            .map(|log| log.output.expel_rate)
+            .unwrap_or(noneg_float(0.));
+        Some(self.capacity() * effective_waste_threshold(gene, expel))
     }
 
     pub fn drain_strength(&self) -> NoNeg<Float> {
@@ -773,6 +842,32 @@ impl<T> Bug<T> {
         (spent, heat)
     }
 
+    /// Takes up to `amount` back from the embryo (proportionally from its growth and provisions,
+    /// growth becomes protein), limited by the parent capacity: what doesn't fit stays in the
+    /// embryo. An emptied embryo is aborted. Returns how much the parent gained and the heat lost.
+    fn reabsorb_embryo(&mut self, amount: NoNeg<Float>) -> (NoNeg<Float>, NoNeg<Float>) {
+        let Some(embryo) = &mut self.embryo else {
+            return (noneg_float(0.), noneg_float(0.));
+        };
+        let keep = noneg_float(1. - EMBRYO_CHARGE_LOSS);
+        let room = self
+            .body
+            .capacity()
+            .limited_sub(self.body.resources.total())
+            / keep;
+        let taken = embryo.body.drain(if amount < room { amount } else { room });
+        let gained = taken.scaled(keep);
+        self.body.resources.add_map(&gained);
+        let heat = taken.total().limited_sub(gained.total());
+        if embryo.body.total() <= EMPTY_EMBRYO {
+            // leftover dust is lost as heat
+            let dust = embryo.body.total();
+            self.embryo = None;
+            return (gained.total(), heat + dust);
+        }
+        (gained.total(), heat)
+    }
+
     /// Pays up to `amount` of ATP. Returns the paid fraction (0..=1).
     fn spend_atp(&mut self, amount: NoNeg<Float>, log: &mut ReactorLog) -> Float {
         if amount == noneg_float(0.) {
@@ -889,7 +984,9 @@ impl<T> Bug<T> {
 
         /* basal metabolism. What can't be paid with ATP is burned from growth */
         {
-            let needed = BASAL_ATP_PER_SIZE * size * t;
+            let upkeep = self.phenotype.upkeep_per_size * size * t;
+            log.upkeep += upkeep.unwrap();
+            let needed = BASAL_ATP_PER_SIZE * size * t + upkeep;
             let paid_fraction = self.spend_atp(needed, &mut log);
             let burn = STARVATION_GROWTH_RATE * t * NoNeg::wrap(1. - paid_fraction).unwrap();
             let burn = if burn < self.body.growth {
@@ -949,15 +1046,22 @@ impl<T> Bug<T> {
             log.heat += taken.limited_sub(taken * keep).unwrap();
         }
 
-        /* embryo charging and birth */
+        /* embryo charging (or reabsorbing) and birth */
         {
-            let wanted = brain_output.baby_charging_rate * EMBRYO_CHARGE_RATE_PER_SIZE * size * t;
-            if wanted > noneg_float(0.) && self.embryo.is_none() {
-                self.conceive(rng);
+            let rate = brain_output.baby_charging_rate;
+            let wanted = rate.abs_as_noneg() * EMBRYO_CHARGE_RATE_PER_SIZE * size * t;
+            if rate > 0. {
+                if self.embryo.is_none() {
+                    self.conceive(rng);
+                }
+                let (spent, heat) = self.charge_embryo(wanted);
+                log.embryo += spent.unwrap();
+                log.heat += heat.unwrap();
+            } else if rate < 0. {
+                let (gained, heat) = self.reabsorb_embryo(wanted);
+                log.embryo_reabsorbed += gained.unwrap();
+                log.heat += heat.unwrap();
             }
-            let (spent, heat) = self.charge_embryo(wanted);
-            log.embryo += spent.unwrap();
-            log.heat += heat.unwrap();
 
             let ready = self.embryo.as_ref().is_some_and(|e| {
                 e.body.growth.unwrap() >= e.growth_target().unwrap() * (1. - 1e-9)
@@ -1014,7 +1118,11 @@ impl<T> Bug<T> {
         {
             let capacity = self.capacity();
             for r in Resource::ALL {
-                let threshold = capacity * self.phenotype.waste_threshold[r.index()];
+                let threshold = capacity
+                    * effective_waste_threshold(
+                        self.phenotype.waste_threshold[r.index()],
+                        brain_output.expel_rate,
+                    );
                 let excess = self.body.resources[r].limited_sub(threshold);
                 let taken = self.body.resources.take(r, excess);
                 self.expelled.add(r, taken);
@@ -1047,7 +1155,9 @@ impl<T> Bug<T> {
             log.expelled = log.expelled.scaled(per_second);
             log.growth /= s;
             log.embryo /= s;
+            log.embryo_reabsorbed /= s;
             log.atp_spent /= s;
+            log.upkeep /= s;
             log.starvation /= s;
             log.heat /= s;
         }
@@ -1063,6 +1173,18 @@ impl<T> Bug<T> {
             requests.push(EnvironmentRequest::Suicide);
         }
         requests
+    }
+}
+
+/// Waste threshold (fraction of capacity) of a resource with gene threshold `gene` when the
+/// net's expel output is `expel` (0..=1). Genes decide which resources are waste: a gene
+/// threshold >= 1 means "never expel" regardless of the net. The net decides how eagerly:
+/// the threshold of waste resources is scaled by `1 - expel`.
+fn effective_waste_threshold(gene: NoNeg<Float>, expel: NoNeg<Float>) -> NoNeg<Float> {
+    if gene >= noneg_float(1.) {
+        gene
+    } else {
+        gene * noneg_float(1.).limited_sub(expel)
     }
 }
 
@@ -1101,6 +1223,7 @@ pub(crate) fn signature_of_chromosome(chromosome: &Chromosome<Float>) -> Signatu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::SeedableRng as _;
 
     #[test]
     fn body_drain_takes_proportionally() {
@@ -1123,6 +1246,142 @@ mod tests {
         };
         let part = body.part(3);
         assert!(part.resources.total().unwrap() <= part.capacity().unwrap() + 1e-9);
+    }
+
+    /// Grown bug with all body genes 1, carrying an embryo with `embryo` body.
+    fn bug_with_embryo(resources: ResourceMap, embryo: Body) -> Bug<()> {
+        let chromosome = Chromosome {
+            genes: vec![1.; genome::LEN],
+        };
+        let mut bug = Bug::give_birth(
+            &mut 0,
+            SpeciesTags::default(),
+            chromosome.clone(),
+            (0., 0.).into(),
+            Angle::from_radians(0.),
+            Body {
+                growth: noneg_float(10.),
+                resources,
+            },
+            (),
+        );
+        bug.embryo = Some(Embryo {
+            chromosome,
+            body: embryo,
+            twins: 1,
+            twin_growth: noneg_float(5.),
+        });
+        bug
+    }
+
+    #[test]
+    fn reabsorbing_embryo_returns_resources_with_heat_loss() {
+        let mut bug = bug_with_embryo(
+            Default::default(),
+            Body {
+                growth: noneg_float(2.),
+                resources: ResourceMap::single(Resource::Sugar, noneg_float(2.)),
+            },
+        );
+        let (gained, heat) = bug.reabsorb_embryo(noneg_float(1.));
+        let keep = 1. - EMBRYO_CHARGE_LOSS;
+        assert!((gained.unwrap() - keep).abs() < 1e-9);
+        assert!((heat.unwrap() - (1. - keep)).abs() < 1e-9);
+        // taken proportionally: half from growth (as protein), half from sugar
+        assert!((bug.resources()[Resource::Protein].unwrap() - 0.5 * keep).abs() < 1e-9);
+        assert!((bug.resources()[Resource::Sugar].unwrap() - 0.5 * keep).abs() < 1e-9);
+        let embryo = bug.embryo().unwrap().body();
+        assert!((embryo.total().unwrap() - 3.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reabsorbing_respects_parent_capacity_and_aborts_empty_embryo() {
+        let capacity = capacity_of_growth(noneg_float(10.));
+        // room for 0.9 more, which is what 1 reabsorbed gives after heat loss
+        let mut bug = bug_with_embryo(
+            ResourceMap::single(Resource::Atp, capacity.limited_sub(noneg_float(0.9))),
+            Body {
+                growth: noneg_float(0.5),
+                resources: ResourceMap::single(Resource::Sugar, noneg_float(1.5)),
+            },
+        );
+        bug.reabsorb_embryo(noneg_float(100.));
+        assert!(bug.resources().total().unwrap() <= capacity.unwrap() + 1e-9);
+        let left = bug.embryo().unwrap().body().total().unwrap();
+        assert!(
+            (left - 1.).abs() < 1e-9,
+            "what doesn't fit stays in the embryo: {left}"
+        );
+
+        let mut bug = bug_with_embryo(
+            Default::default(),
+            Body {
+                growth: noneg_float(0.5),
+                resources: ResourceMap::single(Resource::Sugar, noneg_float(0.5)),
+            },
+        );
+        bug.reabsorb_embryo(noneg_float(100.));
+        assert!(bug.embryo().is_none(), "emptied embryo is aborted");
+        assert!((bug.resources().total().unwrap() - (1. - EMBRYO_CHARGE_LOSS)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn negative_ability_genes_disable_abilities_and_cost_nothing() {
+        let mut genes = vec![1.; genome::LEN];
+        for i in body::ENZYME.chain(body::CONSUMPTION) {
+            genes[i] = -0.7;
+        }
+        genes[body::DRAIN] = -0.7;
+        // the sign of other genes doesn't matter
+        genes[body::SIZE] = -1.;
+        let p = Phenotype::from_genes(&genes);
+        assert!(p.enzymes.iter().all(|x| *x == noneg_float(0.)));
+        assert!(p.consumption.iter().all(|x| *x == noneg_float(0.)));
+        assert_eq!(p.drain_strength, noneg_float(0.));
+        assert_eq!(p.upkeep_per_size, noneg_float(0.));
+        assert_eq!(p.max_growth, GROWTH_PER_SIZE);
+
+        genes[body::enzyme(0)] = 0.5;
+        let p = Phenotype::from_genes(&genes);
+        assert_eq!(p.enzymes[0], noneg_float(0.5));
+        assert!((p.upkeep_per_size.unwrap() - 0.5 * ENZYME_UPKEEP.unwrap()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn expel_output_scales_only_waste_thresholds() {
+        let t = |gene, expel| effective_waste_threshold(noneg_float(gene), noneg_float(expel));
+        // genes alone
+        assert_eq!(t(0.4, 0.), noneg_float(0.4));
+        // the net makes waste go earlier
+        assert_eq!(t(0.4, 0.5), noneg_float(0.2));
+        assert_eq!(t(0.4, 1.), noneg_float(0.));
+        // resources genes don't mark as waste are never expelled
+        assert_eq!(t(1., 1.), noneg_float(1.));
+        assert_eq!(t(2.5, 1.), noneg_float(2.5));
+    }
+
+    #[test]
+    fn irradiation_takes_effect_immediately() {
+        let embryo_body = Body::default();
+        let mut bug = bug_with_embryo(Default::default(), embryo_body);
+        let before = Phenotype::from_genes(&bug.chromosome.genes);
+        let embryo_genes = bug.embryo().unwrap().chromosome.genes.clone();
+        let crc = bug.crc();
+        let body = *bug.body();
+
+        let mut rng = rand_pcg::Pcg64::seed_from_u64(1);
+        bug.irradiate(&mut rng);
+
+        // derived features follow the new chromosome
+        let expected = Phenotype::from_genes(&bug.chromosome.genes);
+        assert_eq!(bug.phenotype.enzymes, expected.enzymes);
+        assert_eq!(bug.phenotype.max_growth, expected.max_growth);
+        assert_ne!(bug.phenotype.enzymes, before.enzymes);
+        assert_ne!(bug.crc(), crc);
+        assert_eq!(bug.crc(), bug.chromosome.genes.iter().sum::<Float>());
+        // the embryo is hit too, the body is not
+        assert_ne!(bug.embryo().unwrap().chromosome.genes, embryo_genes);
+        assert_eq!(*bug.body(), body);
     }
 
     #[test]
