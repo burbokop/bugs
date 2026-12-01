@@ -414,3 +414,8 @@ criterion_main!(benches);
 // find_nearest_bug (big)               [106 µs]    (master: 87.1 µs)
 // brain_forward                        [128 ns]
 // environment 30 steps (128 bugs)      [5.48 ms]   (before diet bit masks etc.: 6.46 ms)
+
+// #7 simple_neural_net faster forward pass (2b7c0f0), pinned to a P core
+// find_nearest_food (big, mixed diet)  [41.3 µs]
+// brain_forward                        [70.5 ns]   (before: 128 ns)
+// environment 30 steps (128 bugs)      [5.11 ms]   (before: 5.48 ms; 6.46 ms before #6)

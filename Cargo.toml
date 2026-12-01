@@ -13,7 +13,8 @@ chromosome = "0.3.0"
 sdl2 = { version = "0.37.0", features = ["gfx", "ttf"]}
 serde = { version = "1.0", features = ["derive"] }
 rand = "0.9.1"
-simple_neural_net = { git = "https://github.com/burbokop/simple_neural_net.git" }
+# pinned: update `rev` deliberately to take new versions
+simple_neural_net = { git = "https://github.com/burbokop/simple_neural_net.git", rev = "2b7c0f0b0322c439199c5bf015cb13f69245909d" }
 complexible = "0.2.4"
 slint = "1.8.0"
 font-loader = "0.11.0"
