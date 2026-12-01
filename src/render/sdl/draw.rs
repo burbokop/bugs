@@ -12,6 +12,7 @@ use sdl2::{
 };
 
 use super::{color_to_sdl2_rgba_color, point_to_sdl2_point, rect_to_sdl2_rect};
+use crate::render::{allocate_cells, diet, diet_parts};
 
 fn draw_centered_text(
     canvas: &mut Canvas<Surface>,
@@ -243,6 +244,64 @@ pub(crate) fn draw_bug_chunks_simplified<T>(
                 b: 1.,
             },
         )
+    }
+}
+
+/// Ordered dither (Bayer) matrices, row-major: the rank in which cells are filled.
+const BAYER_2X2: [usize; 4] = [0, 2, 3, 1];
+const BAYER_4X4: [usize; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/// Bug chunks colored by the average diet of their bugs (see [`diet_parts`]).
+pub(crate) fn draw_diet_chunks_simplified<T>(
+    canvas: &mut Canvas<Surface>,
+    environment: &Environment<T>,
+    view_port_rect_in_world_space: Rect<Float>,
+    transformation: &Matrix<Float>,
+) {
+    for (index, ocupants) in environment.bug_chunks_in_area(view_port_rect_in_world_space) {
+        if ocupants.is_empty() {
+            continue;
+        }
+        let index: RawChunkIndex = index.into();
+        let rect = transformation
+            * &Rect::from((
+                index.x() as Float * 256.,
+                index.y() as Float * 256.,
+                256.,
+                256.,
+            ));
+        // Summed diets give the average after normalization. Resources get cells in proportion
+        // to their share, placed in ordered dither order, so each color is spread over the chunk
+        // (two equal shares form a chess pattern).
+        let mut sum = bugs_lib::resources::ResourceMap::default();
+        for bug in ocupants {
+            sum.add_map(&diet(&bug.borrow()));
+        }
+        let parts = diet_parts(&sum);
+        let shares: Vec<Float> = parts.iter().map(|(_, s)| *s).collect();
+        // finer grid when the chunk is big enough on screen
+        let (grid, dither): (usize, &[usize]) = if *rect.w() >= 16. {
+            (4, &BAYER_4X4)
+        } else {
+            (2, &BAYER_2X2)
+        };
+        let cell_parts = allocate_cells(&shares, grid * grid);
+        let cell = (*rect.w() / grid as Float, *rect.h() / grid as Float);
+        for (position, rank) in dither.iter().enumerate() {
+            let (cx, cy) = (position % grid, position / grid);
+            let cell_rect = Rect::from((
+                *rect.x() + cell.0 * cx as Float,
+                *rect.y() + cell.1 * cy as Float,
+                cell.0,
+                cell.1,
+            ));
+            draw_chunk_simplified(
+                canvas,
+                &cell_rect,
+                ocupants.len(),
+                parts[cell_parts[*rank]].0.clone(),
+            );
+        }
     }
 }
 

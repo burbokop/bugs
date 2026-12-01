@@ -1,12 +1,12 @@
 #![deny(unused_imports)]
 
-use app_utils::color_to_slint_rgba_f32_color;
+use app_utils::{color_to_slint_rgba_f32_color, RateMeter, StepClock};
 use bugs_lib::brain;
 use bugs_lib::color::Color;
 use bugs_lib::env_presets;
 use bugs_lib::environment::SeededEnvironment;
 use bugs_lib::genome::GeneRegion;
-use bugs_lib::math::{noneg_float, Angle, LerpIntegrator, NoNeg, Point};
+use bugs_lib::math::{noneg_float, Angle, NoNeg, Point};
 use bugs_lib::species::{Method, SpeciesId, TreeFilter};
 use bugs_lib::time_point::{StaticTimePoint, TimePoint as _};
 use bugs_lib::utils::{pretty_duration, Float};
@@ -15,7 +15,7 @@ use rand::Rng;
 use render::sdl::{SdlBrainRenderModel, SdlEnvironmentRenderModel, SdlReactorRenderer};
 use render::vulkan::{VulkanBrainRenderModel, VulkanEnvironmentRenderModel};
 use render::{
-    BrainRenderer, Camera, EnvironmentDisplayMode, EnvironmentRenderer, SpeciesReference,
+    BrainRenderer, Camera, EnvironmentDisplayMode, EnvironmentRenderer, SpeciesReference, ViewZoom,
 };
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
@@ -69,11 +69,14 @@ struct State {
     environment_render_model: RefCell<EnvironmentRenderer<StaticTimePoint>>,
     brain_render_model: RefCell<BrainRenderer>,
     reactor_renderer: RefCell<SdlReactorRenderer>,
+    /// Zoom of the neural net (index 0) and bio reactor (index 1) views.
+    view_zooms: [ViewZoom; 2],
     selected_bug_id: Option<usize>,
     time_speed: Float,
     pause: bool,
     selected_node: Option<(usize, usize)>,
-    tps: Float,
+    /// Simulation steps, for measuring ticks per second.
+    tick_meter: RateMeter,
     active_tool: Tool,
     tool_action_point: Option<Point<Float>>,
     tool_action_active: bool,
@@ -98,6 +101,17 @@ struct State {
 /// Centers the camera on a living member of the species and selects it. Repeated calls for the
 /// same species go through its members one by one; the first one is the member nearest to the
 /// center of the view. Deselects the bug if the species has no living members.
+/// Longest wall time a single tick callback catches up.
+const MAX_TICK_BACKLOG: Duration = Duration::from_millis(250);
+/// Longest wall time a tick callback may spend running simulation steps.
+const TICK_TIME_BUDGET: Duration = Duration::from_millis(50);
+
+/// Interval of the tick timer for `tps` steps per second. Callbacks needn't match steps (several
+/// steps may run per callback), so it is kept within sensible bounds.
+fn tick_timer_interval(tps: Float) -> Duration {
+    Duration::from_secs_f64(1. / tps).clamp(Duration::from_millis(4), Duration::from_millis(33))
+}
+
 /// Brain view node selection: layers with incoming connections and nodes per such layer.
 const SELECTABLE_LAYERS: usize = 2;
 const SELECTABLE_NODES: usize = if brain::HIDDEN_SIZE < brain::OUTPUT_SIZE {
@@ -298,10 +312,11 @@ pub fn main() -> Result<(), PlatformError> {
         },
         // Draws into a CPU buffer, so it is used with either renderer
         reactor_renderer: RefCell::new(SdlReactorRenderer::default()),
+        view_zooms: Default::default(),
         time_speed: 1.,
         pause: true,
         selected_node: None,
-        tps: 0.,
+        tick_meter: RateMeter::new(Duration::from_secs(1), Instant::now()),
         active_tool: Tool::None,
         tool_action_point: None,
         tool_action_active: false,
@@ -326,49 +341,60 @@ pub fn main() -> Result<(), PlatformError> {
     })
     .expect("Error setting Ctrl-C handler");
 
+    // Simulation steps are not tied to timer callbacks: Slint timers fire only between event loop
+    // iterations (which wait for rendering and vsync) and repeated timers re-arm from the moment
+    // they fired, so callbacks come at a lower and uneven rate than requested. Instead, every
+    // callback runs the steps owed since the previous one (elapsed time * desired tps), each
+    // advancing simulated time by `time_speed / desired_tps`.
     let timer = Rc::new(Timer::default());
     let mut last_tick_instant = Instant::now();
+    let mut step_clock = StepClock::default();
 
     {
         let weak_state = Rc::downgrade(&state);
-        timer.start(
-            TimerMode::Repeated,
-            std::time::Duration::from_millis(1000 / 30),
-            move || {
-                let now = Instant::now();
-                let dt = now - last_tick_instant;
-                last_tick_instant = now;
-                let state = weak_state.upgrade().unwrap();
-                let mut state = state.borrow_mut();
-                if !state.pause {
-                    if state.tool_action_active {
-                        if let Some(tool_action_point) = state.tool_action_point {
-                            match state.active_tool {
-                                Tool::Nuke => state
-                                    .environment
-                                    .irradiate_area(tool_action_point, NUKE_RADIUS),
-                                Tool::Food => state.environment.add_food(tool_action_point),
-                                Tool::SpawnBug => state.environment.add_bug(tool_action_point),
-                                Tool::None => {}
-                            }
+        timer.start(TimerMode::Repeated, tick_timer_interval(30.), move || {
+            let now = Instant::now();
+            // after a long stall (e.g. window dragged) don't try to catch up all of it
+            let elapsed = (now - last_tick_instant).min(MAX_TICK_BACKLOG);
+            last_tick_instant = now;
+            let state = weak_state.upgrade().unwrap();
+            let mut state = state.borrow_mut();
+            if state.pause {
+                step_clock.reset();
+            } else {
+                if state.tool_action_active {
+                    if let Some(tool_action_point) = state.tool_action_point {
+                        match state.active_tool {
+                            Tool::Nuke => state
+                                .environment
+                                .irradiate_area(tool_action_point, NUKE_RADIUS),
+                            Tool::Food => state.environment.add_food(tool_action_point),
+                            Tool::SpawnBug => state.environment.add_bug(tool_action_point),
+                            Tool::None => {}
                         }
                     }
-
-                    let time_speed = state.time_speed;
-                    state.environment.proceed(dt.mul_f64(time_speed));
-                    state.refresh_species_reference();
-                    state.tps = 1. / dt.as_secs_f64();
-                } else {
-                    state.tps = 0.;
                 }
-            },
-        );
+
+                let steps = step_clock.advance(elapsed, state.desired_tps);
+                let step = Duration::from_secs_f64(state.time_speed / state.desired_tps);
+                for _ in 0..steps {
+                    state.environment.proceed(step);
+                    state.tick_meter.record(Instant::now());
+                    // the machine can't keep up: drop the remaining steps (fall behind) instead
+                    // of freezing the UI
+                    if now.elapsed() > TICK_TIME_BUDGET {
+                        break;
+                    }
+                }
+                state.refresh_species_reference();
+            }
+        });
     }
 
     let weak_timer = Rc::downgrade(&timer);
     let set_desired_tps = move |state: &mut State, tps: Float| {
         let timer = weak_timer.upgrade().unwrap();
-        timer.set_interval(std::time::Duration::from_millis((1000. / tps) as u64));
+        timer.set_interval(tick_timer_interval(tps));
         state.desired_tps = tps;
     };
 
@@ -442,6 +468,39 @@ pub fn main() -> Result<(), PlatformError> {
             } else if event_type == 3 {
                 state.tool_action_point = None;
                 state.tool_action_active = false
+            }
+        });
+    }
+
+    {
+        let weak_state = Rc::downgrade(&state);
+        main_window.on_view_zoom(move |view, x, y, steps| {
+            let state = weak_state.upgrade().unwrap();
+            let mut state = state.try_borrow_mut().unwrap();
+            if let Some(zoom) = state.view_zooms.get_mut(view as usize) {
+                zoom.zoom_at((x, y), steps);
+            }
+        });
+    }
+
+    {
+        let weak_state = Rc::downgrade(&state);
+        main_window.on_view_pan(move |view, dx, dy| {
+            let state = weak_state.upgrade().unwrap();
+            let mut state = state.try_borrow_mut().unwrap();
+            if let Some(zoom) = state.view_zooms.get_mut(view as usize) {
+                zoom.pan_by((dx, dy));
+            }
+        });
+    }
+
+    {
+        let weak_state = Rc::downgrade(&state);
+        main_window.on_view_reset(move |view| {
+            let state = weak_state.upgrade().unwrap();
+            let mut state = state.try_borrow_mut().unwrap();
+            if let Some(zoom) = state.view_zooms.get_mut(view as usize) {
+                zoom.reset();
             }
         });
     }
@@ -587,8 +646,6 @@ pub fn main() -> Result<(), PlatformError> {
     }
     main_window.invoke_init_focus();
 
-    let mut prev_render_instant = Instant::now();
-
     let render_timer = Timer::default();
 
     {
@@ -602,14 +659,12 @@ pub fn main() -> Result<(), PlatformError> {
         let weak_state = Rc::downgrade(&state);
         let weak_window = main_window.as_weak();
         let save_path = save_path.clone();
-        let mut fps_integrator: LerpIntegrator<Float> = LerpIntegrator::new(0.2);
-        let mut tps_integrator: LerpIntegrator<Float> = LerpIntegrator::new(0.2);
+        let mut frame_meter = RateMeter::new(Duration::from_secs(1), Instant::now());
         let mut last_phylogeny_update: Option<Instant> = None;
         render_timer.start(TimerMode::Repeated, render_interval, move || {
             if let Some(window) = weak_window.upgrade() {
                 let now = Instant::now();
-                let dt = now - prev_render_instant;
-                prev_render_instant = now;
+                frame_meter.record(now);
 
                 let state = weak_state.upgrade().unwrap();
                 let state = state.borrow();
@@ -648,8 +703,8 @@ pub fn main() -> Result<(), PlatformError> {
                     bugs_count: state.environment.bugs_count() as i32,
                     food_count: state.environment.food_count() as i32,
                 });
-                window.set_fps(*fps_integrator.proceed(1. / dt.as_secs_f64()) as f32);
-                window.set_tps(*tps_integrator.proceed(state.tps) as f32);
+                window.set_fps(frame_meter.rate(now) as f32);
+                window.set_tps(state.tick_meter.rate(now) as f32);
                 window.set_desired_fps(desired_fps as f32);
                 window.set_desired_tps(state.desired_tps as f32);
                 window.set_quality_deterioration(state.quality_deterioration as i32);
@@ -765,10 +820,15 @@ pub fn main() -> Result<(), PlatformError> {
                         let reactor_canvas_height =
                             window.get_requested_reactor_canvas_height() as u32;
                         if reactor_canvas_width > 0 && reactor_canvas_height > 0 {
+                            let hover = window.get_reactor_hovered().then(|| {
+                                (window.get_reactor_mouse_x(), window.get_reactor_mouse_y())
+                            });
                             window.set_reactor_canvas(state.reactor_renderer.borrow_mut().render(
                                 &bug,
                                 reactor_canvas_width,
                                 reactor_canvas_height,
+                                hover,
+                                state.view_zooms[1],
                             ));
                         }
 
@@ -785,6 +845,10 @@ pub fn main() -> Result<(), PlatformError> {
                                     bug.brain(),
                                     brain_log,
                                     state.selected_node,
+                                    state.view_zooms[0],
+                                    window.get_brain_hovered().then(|| {
+                                        (window.get_brain_mouse_x(), window.get_brain_mouse_y())
+                                    }),
                                     brain_canvas_width,
                                     brain_canvas_height,
                                 ));
@@ -841,8 +905,7 @@ pub fn main() -> Result<(), PlatformError> {
                                         as f32,
                                 },
                                 output: BugBrainOutput {
-                                    baby_charging_rate: brain_log.output.baby_charging_rate.unwrap()
-                                        as f32,
+                                    baby_charging_rate: brain_log.output.baby_charging_rate as f32,
                                     desired_rotation: (bug.rotation()
                                         + brain_log.output.relative_desired_rotation)
                                         .degrees()
@@ -856,6 +919,7 @@ pub fn main() -> Result<(), PlatformError> {
                                     velocity: brain_log.output.velocity as f32,
                                     growth_rate: brain_log.output.growth_rate.unwrap() as f32,
                                     drain_rate: brain_log.output.drain_rate.unwrap() as f32,
+                                    expel_rate: brain_log.output.expel_rate.unwrap() as f32,
                                 },
                             });
                         }

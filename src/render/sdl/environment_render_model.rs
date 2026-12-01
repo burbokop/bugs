@@ -1,10 +1,10 @@
 use crate::{
     render::{
-        composition_rgb,
+        composition_rgb, diet, diet_parts,
         sdl::{
             color_to_sdl2_rgba_color, draw_bug_chunks, draw_bug_chunks_simplified,
-            draw_crc_chunks_simplified, draw_food_chunks, draw_food_chunks_simplified,
-            rect_to_sdl2_rect,
+            draw_crc_chunks_simplified, draw_diet_chunks_simplified, draw_food_chunks,
+            draw_food_chunks_simplified, rect_to_sdl2_rect,
         },
         Camera, EnvironmentRenderModel, SpeciesColoring,
     },
@@ -166,15 +166,26 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
 
             if camera.transformation().average_scale() < 0.05
                 && (environment_display_mode == EnvironmentDisplayMode::Optic
-                    || environment_display_mode == EnvironmentDisplayMode::Crc)
+                    || environment_display_mode == EnvironmentDisplayMode::Crc
+                    || environment_display_mode == EnvironmentDisplayMode::Diet)
             {
-                draw_food_chunks_simplified(
-                    &mut canvas,
-                    environment,
-                    view_port_rect_in_world_space,
-                    &transformation,
-                );
-                if environment_display_mode == EnvironmentDisplayMode::Optic {
+                // food would hide the diet pattern
+                if environment_display_mode != EnvironmentDisplayMode::Diet {
+                    draw_food_chunks_simplified(
+                        &mut canvas,
+                        environment,
+                        view_port_rect_in_world_space,
+                        &transformation,
+                    );
+                }
+                if environment_display_mode == EnvironmentDisplayMode::Diet {
+                    draw_diet_chunks_simplified(
+                        &mut canvas,
+                        environment,
+                        view_port_rect_in_world_space,
+                        &transformation,
+                    );
+                } else if environment_display_mode == EnvironmentDisplayMode::Optic {
                     draw_bug_chunks_simplified(
                         &mut canvas,
                         environment,
@@ -246,6 +257,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     EnvironmentDisplayMode::Optic => {}
                     EnvironmentDisplayMode::SpeciesIncremental => {}
                     EnvironmentDisplayMode::SpeciesClustering => {}
+                    EnvironmentDisplayMode::Diet => {}
                 }
 
                 draw_drain_links(&mut canvas, environment, &transformation, scale);
@@ -318,17 +330,40 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                             }
                         }
 
-                        canvas
-                            .filled_trigon(
-                                pp0.real() as i16,
-                                pp0.imag() as i16,
-                                pp1.real() as i16,
-                                pp1.imag() as i16,
-                                pp2.real() as i16,
-                                pp2.imag() as i16,
-                                color_to_sdl2_rgba_color(&fill_color),
-                            )
-                            .unwrap();
+                        if environment_display_mode == EnvironmentDisplayMode::Diet {
+                            // Slices from the tip, with the back edge split by diet shares, so
+                            // each slice's area is proportional to its share.
+                            let mut start = 0.;
+                            for (color, share) in diet_parts(&diet(&bug)) {
+                                let end = start + share;
+                                let a = pp1.add(&pp2.sub(&pp1).mul_n(start));
+                                let b = pp1.add(&pp2.sub(&pp1).mul_n(end));
+                                canvas
+                                    .filled_trigon(
+                                        pp0.real() as i16,
+                                        pp0.imag() as i16,
+                                        a.real() as i16,
+                                        a.imag() as i16,
+                                        b.real() as i16,
+                                        b.imag() as i16,
+                                        color_to_sdl2_rgba_color(&color),
+                                    )
+                                    .unwrap();
+                                start = end;
+                            }
+                        } else {
+                            canvas
+                                .filled_trigon(
+                                    pp0.real() as i16,
+                                    pp0.imag() as i16,
+                                    pp1.real() as i16,
+                                    pp1.imag() as i16,
+                                    pp2.real() as i16,
+                                    pp2.imag() as i16,
+                                    color_to_sdl2_rgba_color(&fill_color),
+                                )
+                                .unwrap();
+                        }
 
                         canvas
                             .trigon(

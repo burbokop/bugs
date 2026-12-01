@@ -16,6 +16,7 @@ export struct BugBrainOutput {
     baby-charging-rate: float,
     growth-rate: float,
     drain-rate: float,
+    expel-rate: float,
 }
 
 export struct ResourceInfo {
@@ -86,6 +87,47 @@ export struct TreeInfo {
 }
 
 component Empty {}
+
+/// Reports wheel zoom, drag pan and double click reset of a view (0 - neural net, 1 - bio reactor).
+/// Coordinates are physical pixels relative to the view.
+component ZoomArea inherits TouchArea {
+    in property <int> view;
+    callback zoom(int, float, float, float);
+    callback pan(int, float, float);
+    callback reset(int);
+
+    property <length> last-x;
+    property <length> last-y;
+
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            self.last-x = self.mouse-x;
+            self.last-y = self.mouse-y;
+        }
+    }
+
+    moved => {
+        if (self.pressed) {
+            root.pan(self.view, (self.mouse-x - self.last-x) / 1phx, (self.mouse-y - self.last-y) / 1phx);
+            self.last-x = self.mouse-x;
+            self.last-y = self.mouse-y;
+        }
+    }
+
+    scroll-event(event) => {
+        if (event.delta-y == 0) {
+            return reject;
+        }
+        root.zoom(self.view, self.mouse-x / 1phx, self.mouse-y / 1phx, event.delta-y > 0 ? 1 : -1);
+        accept
+    }
+
+    double-clicked => {
+        root.reset(self.view);
+    }
+
+    mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+}
 
 /// Zoomable view of a phylogenetic tree.
 /// Wheel - zoom (shift: time only, ctrl: rows only), drag - pan, double click - reset,
@@ -335,6 +377,12 @@ export component MainWindow inherits Window {
 
     out property <int> requested-reactor-canvas-width: reactor-canvas.width / 1phx;
     out property <int> requested-reactor-canvas-height: reactor-canvas.height / 1phx;
+    out property <bool> brain-hovered: brain-touch.has-hover;
+    out property <float> brain-mouse-x: brain-touch.mouse-x / 1phx;
+    out property <float> brain-mouse-y: brain-touch.mouse-y / 1phx;
+    out property <bool> reactor-hovered: reactor-touch.has-hover;
+    out property <float> reactor-mouse-x: reactor-touch.mouse-x / 1phx;
+    out property <float> reactor-mouse-y: reactor-touch.mouse-y / 1phx;
 
     pure callback pointer-event(int, int, float, float);
     pure callback scroll-event(float, float, length, length, bool, bool) -> bool;
@@ -347,6 +395,10 @@ export component MainWindow inherits Window {
     /// A row of a phylogenetic tree was clicked: tree index (0 - incremental, 1 - clustering),
     /// point in tree coordinates (0..1).
     callback tree-clicked(int, float, float);
+    /// Zoom of neural net (0) or bio reactor (1) view at a point by a number of steps (+ is in).
+    callback view-zoom(int, float, float, float);
+    callback view-pan(int, float, float);
+    callback view-reset(int);
     callback phylogeny-alive-only-toggled(bool);
 
     public function init_focus() {
@@ -568,6 +620,11 @@ export component MainWindow inherits Window {
                 text: "         drain_rate: \{root.selected-bug-last-brain-log.output.drain-rate}";
             }
 
+            Text {
+                font-size: FontSizes.body;
+                text: "         expel_rate: \{root.selected-bug-last-brain-log.output.expel-rate}";
+            }
+
             genes-area := Rectangle {
                 property <int> columns: 32;
                 property <int> rows: max(1, (root.selected-bug-info.genes.length / self.columns).ceil());
@@ -758,7 +815,15 @@ export component MainWindow inherits Window {
                     x: parent.width - self.width - 10px;
                     y: 10px;
                     color: #2f4858;
-                    text: "Controls:\nWASD - select node\nF - exit selection mode\nT - phylogeny view";
+                    text: "Controls:\nWASD - select node\nF - exit selection mode\nT - phylogeny view\nwheel/drag - zoom/pan, double click - reset";
+                }
+
+                // Mouse position is passed to the renderer, which draws tooltips
+                brain-touch := ZoomArea {
+                    view: 0;
+                    zoom(view, x, y, steps) => { root.view-zoom(view, x, y, steps); }
+                    pan(view, dx, dy) => { root.view-pan(view, dx, dy); }
+                    reset(view) => { root.view-reset(view); }
                 }
             }
 
@@ -768,6 +833,14 @@ export component MainWindow inherits Window {
                 width: parent.width;
                 height: parent.height - brain-canvas.height;
                 image-rendering: pixelated;
+
+                // Mouse position is passed to the renderer, which draws tooltips
+                reactor-touch := ZoomArea {
+                    view: 1;
+                    zoom(view, x, y, steps) => { root.view-zoom(view, x, y, steps); }
+                    pan(view, dx, dy) => { root.view-pan(view, dx, dy); }
+                    reset(view) => { root.view-reset(view); }
+                }
             }
 
             if root.show-phylogeny: Rectangle {

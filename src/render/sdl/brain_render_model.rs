@@ -16,7 +16,7 @@ use sdl2::{
 use simple_neural_net::PerceptronLayer;
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 
-use crate::render::BrainRenderModel;
+use crate::render::{BrainRenderModel, ViewZoom};
 
 /// Maps layout coordinates (defined in unscaled units) into buffer pixels. Scaling the geometry
 /// itself, instead of using `Canvas::set_scale` (which just enlarges pixels), keeps lines,
@@ -42,6 +42,11 @@ impl Transform {
         Self { scale, offset }
     }
 
+    fn zoomed(self, view: ViewZoom) -> Self {
+        let (scale, offset) = view.apply(self.scale, self.offset);
+        Self { scale, offset }
+    }
+
     fn point(&self, p: (i32, i32)) -> (i32, i32) {
         (
             (p.0 as f32 * self.scale + self.offset.0).round() as i32,
@@ -51,6 +56,115 @@ impl Transform {
 
     fn length(&self, l: f32) -> f32 {
         l * self.scale
+    }
+
+    /// Canvas pixels into layout units.
+    fn inverse(&self, p: (f32, f32)) -> (f32, f32) {
+        (
+            (p.0 - self.offset.0) / self.scale,
+            (p.1 - self.offset.1) / self.scale,
+        )
+    }
+}
+
+/// Layout x of the columns of input labels, input nodes, output nodes and output labels.
+const INPUT_LABEL_X: i32 = 20;
+const INPUT_NODE_X: i32 = 20 + 40;
+const OUTPUT_NODE_X: i32 = 20 + 40 + 200;
+const OUTPUT_LABEL_X: i32 = 20 + 40 + 200 + 40;
+/// Tooltip font size in layout units, and the minimum in pixels for small canvases.
+const TOOLTIP_FONT_SIZE: f32 = 18.;
+const MIN_TOOLTIP_FONT_PX: f32 = 14.;
+/// Distance from a node center (layout units) within which it counts as hovered.
+const HOVER_RADIUS: f32 = 16.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HoveredNode {
+    Input(usize),
+    Output(usize),
+}
+
+/// Layout y of a node: layers are centered vertically within the widest one.
+fn node_row(node: HoveredNode, max_width: usize) -> i32 {
+    let (i, layer_len) = match node {
+        HoveredNode::Input(i) => (i, brain::INPUT_SIZE),
+        HoveredNode::Output(i) => (i, brain::OUTPUT_SIZE),
+    };
+    (40 + 40 * ((max_width - layer_len) / 2 + i)) as i32
+}
+
+/// Input or output node (or its label) at layout point `p`.
+fn hovered_node(p: (f32, f32), max_width: usize) -> Option<HoveredNode> {
+    let near = |x: i32| (p.0 - x as f32).abs() <= HOVER_RADIUS;
+    let candidates: Vec<HoveredNode> = if near(INPUT_LABEL_X) || near(INPUT_NODE_X) {
+        (0..brain::INPUT_SIZE).map(HoveredNode::Input).collect()
+    } else if near(OUTPUT_NODE_X) || near(OUTPUT_LABEL_X) {
+        (0..brain::OUTPUT_SIZE).map(HoveredNode::Output).collect()
+    } else {
+        return None;
+    };
+    candidates
+        .into_iter()
+        .find(|n| (p.1 - node_row(*n, max_width) as f32).abs() <= HOVER_RADIUS)
+}
+
+/// Box with lines of text, vertically centered on `anchor`, extending to the right of it if
+/// `rightwards`, otherwise to the left. Kept inside the canvas.
+fn draw_tooltip(
+    canvas: &mut Canvas<Surface>,
+    font: &Font,
+    anchor: (i32, i32),
+    rightwards: bool,
+    lines: &[String],
+    padding: i32,
+) {
+    let text = Color::RGB(47, 72, 88);
+    let sizes: Vec<(u32, u32)> = lines.iter().map(|l| font.size_of(l).unwrap()).collect();
+    let line_height = sizes.iter().map(|s| s.1).max().unwrap_or(0) as i32;
+    let width = sizes.iter().map(|s| s.0).max().unwrap_or(0) as i32 + padding * 2;
+    let height = line_height * lines.len() as i32 + padding * 2;
+    let (canvas_w, canvas_h) = canvas.output_size().unwrap();
+    let x = if rightwards {
+        anchor.0
+    } else {
+        anchor.0 - width
+    };
+    let x = x.min(canvas_w as i32 - width - 1).max(0);
+    let y = (anchor.1 - height / 2)
+        .min(canvas_h as i32 - height - 1)
+        .max(0);
+
+    canvas
+        .box_(
+            x as i16,
+            y as i16,
+            (x + width) as i16,
+            (y + height) as i16,
+            Color::RGBA(255, 255, 255, 235),
+        )
+        .unwrap();
+    canvas
+        .rectangle(
+            x as i16,
+            y as i16,
+            (x + width) as i16,
+            (y + height) as i16,
+            text,
+        )
+        .unwrap();
+    let texture_creator = canvas.texture_creator();
+    for (i, (line, (w, h))) in lines.iter().zip(&sizes).enumerate() {
+        let surface = font.render(line).blended(text).unwrap();
+        let texture = texture_creator
+            .create_texture_from_surface(&surface)
+            .unwrap();
+        canvas
+            .copy(
+                &texture,
+                None,
+                Rect::new(x + padding, y + padding + line_height * i as i32, *w, *h),
+            )
+            .unwrap();
     }
 }
 
@@ -290,6 +404,8 @@ impl BrainRenderModel for SdlBrainRenderModel {
         brain: &Brain,
         log: &BrainLog,
         selected_node: Option<(usize, usize)>,
+        view: ViewZoom,
+        hover: Option<(f32, f32)>,
     ) {
         let mut property = system_fonts::FontPropertyBuilder::new().monospace().build();
         let sysfonts = system_fonts::query_specific(&mut property);
@@ -312,15 +428,26 @@ impl BrainRenderModel for SdlBrainRenderModel {
         // node radius up to 16 (text columns at the edges use radius 12), node rows are at
         // y = 40 + 40 * i for i in 0..max_width.
         const PADDING: f32 = 8.;
-        let transform = Transform::fit(
+        let unzoomed = Transform::fit(
             (20. - 12. - PADDING, 40. - 16. - PADDING),
             (300. + 12. + PADDING, 40. * max_width as f32 + 16. + PADDING),
             buffer_size,
         );
+        let transform = unzoomed.zoomed(view);
 
         // Rasterize the font at the final size instead of stretching 12pt glyphs
         let font_size = transform.length(12.).round().max(1.) as u16;
         let font = ttf_context.load_font_from_rwops(rwops, font_size).unwrap();
+        // tooltips keep their size regardless of zoom
+        let tooltip_font = ttf_context
+            .load_font_from_rwops(
+                RWops::from_bytes(&font_bytes.0[..]).unwrap(),
+                unzoomed
+                    .length(TOOLTIP_FONT_SIZE)
+                    .max(MIN_TOOLTIP_FONT_PX)
+                    .round() as u16,
+            )
+            .unwrap();
         assert_eq!(
             buffer.as_bytes().len(),
             buffer.width() as usize * buffer.height() as usize * 4
@@ -420,7 +547,58 @@ impl BrainRenderModel for SdlBrainRenderModel {
                 transform,
             );
 
+            if let Some(node) = hover.and_then(|p| hovered_node(transform.inverse(p), max_width)) {
+                // next to the activation node (not the label), so the node stays visible
+                let (name, activation, column) = match node {
+                    HoveredNode::Input(i) => (brain::input::NAMES[i], a0[i], INPUT_NODE_X),
+                    HoveredNode::Output(i) => (brain::output::NAMES[i], a2[i], OUTPUT_NODE_X),
+                };
+                let row = node_row(node, max_width);
+                let center = transform.point((column, row));
+                // clear of the node (radius up to 16) with a small margin
+                let gap = transform.length(22.) as i32;
+                let anchor = match node {
+                    // to the right of inputs and to the left of outputs, so it stays in view
+                    HoveredNode::Input(_) => (center.0 + gap, center.1),
+                    HoveredNode::Output(_) => (center.0 - gap, center.1),
+                };
+                draw_tooltip(
+                    &mut canvas,
+                    &tooltip_font,
+                    anchor,
+                    matches!(node, HoveredNode::Input(_)),
+                    &[name.to_string(), format!("activation {:.3}", activation)],
+                    unzoomed.length(6.) as i32,
+                );
+            }
+
             canvas.present();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hovered_node_finds_inputs_outputs_and_labels() {
+        let w = brain::INPUT_SIZE;
+        let at = |x: i32, n: HoveredNode| (x as f32 + 3., node_row(n, w) as f32 - 5.);
+        for i in [0, 7, brain::INPUT_SIZE - 1] {
+            let n = HoveredNode::Input(i);
+            assert_eq!(hovered_node(at(INPUT_NODE_X, n), w), Some(n));
+            assert_eq!(hovered_node(at(INPUT_LABEL_X, n), w), Some(n));
+        }
+        for i in [0, brain::OUTPUT_SIZE - 1] {
+            let n = HoveredNode::Output(i);
+            assert_eq!(hovered_node(at(OUTPUT_NODE_X, n), w), Some(n));
+            assert_eq!(hovered_node(at(OUTPUT_LABEL_X, n), w), Some(n));
+        }
+        // hidden layer and gaps between rows
+        assert_eq!(hovered_node((160., 40.), w), None);
+        assert_eq!(hovered_node((INPUT_NODE_X as f32, 60.), w), None);
+        // outputs are centered: no output at the first input row
+        assert_eq!(hovered_node((OUTPUT_NODE_X as f32, 40.), w), None);
     }
 }
