@@ -106,6 +106,15 @@ impl ResourceMap {
         self.total() == noneg_float(0.)
     }
 
+    /// Bit `r.index()` is set for every resource `r` present (amount above zero).
+    #[inline]
+    pub fn presence_mask(&self) -> u8 {
+        self.0
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (i, a)| mask | (((a.unwrap() > 0.) as u8) << i))
+    }
+
     pub fn add(&mut self, resource: Resource, amount: NoNeg<Float>) {
         self.0[resource.index()] += amount;
     }
@@ -212,6 +221,10 @@ pub static RECIPES: [Recipe; RECIPE_COUNT] = {
         },
     ]
 };
+
+/// [`Recipe::heat_per_unit`] of every recipe, computed once.
+pub static RECIPE_HEAT_PER_UNIT: std::sync::LazyLock<[NoNeg<Float>; RECIPE_COUNT]> =
+    std::sync::LazyLock::new(|| std::array::from_fn(|i| RECIPES[i].heat_per_unit()));
 
 /// Range of recipe ids, for iteration.
 pub const RECIPE_IDS: Range<RecipeId> = 0..RECIPE_COUNT;
@@ -341,6 +354,21 @@ mod tests {
             recipe.run(&mut map, noneg_float(0.5));
             assert!(map.total() < before, "{}", recipe.name);
         }
+    }
+
+    #[test]
+    fn presence_mask_has_bits_of_present_resources() {
+        let map: ResourceMap = [
+            (Resource::Sugar, noneg_float(1.)),
+            (Resource::Ammonia, noneg_float(0.5)),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            map.presence_mask(),
+            (1 << Resource::Sugar.index()) | (1 << Resource::Ammonia.index())
+        );
+        assert_eq!(ResourceMap::default().presence_mask(), 0);
     }
 
     #[test]

@@ -2,11 +2,12 @@
 
 use std::{collections::HashMap, time::Instant};
 
+use crate::render::sdl::monospace_font_bytes;
+
 use bugs_lib::{
     bug::{physiology::PELLET_MIN, Bug},
     resources::{Resource, RECIPES, RECIPE_COUNT},
 };
-use font_loader::system_fonts;
 use sdl2::{
     gfx::primitives::DrawRenderer as _,
     pixels::Color,
@@ -16,9 +17,9 @@ use sdl2::{
     surface::Surface,
     ttf::Font,
 };
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::Image;
 
-use crate::render::{composition_rgb, resource_rgb, ViewZoom};
+use crate::render::{composition_rgb, resource_rgb, FrameBuffers, ViewZoom};
 
 /// Layout is defined in these unscaled units and fitted into the canvas.
 const LAYOUT_W: f32 = 690.;
@@ -380,7 +381,7 @@ impl Painter<'_, '_, '_, '_> {
 }
 
 pub(crate) struct SdlReactorRenderer {
-    buffer: SharedPixelBuffer<Rgba8Pixel>,
+    buffers: FrameBuffers,
     font_bytes: Vec<u8>,
     last_frame: Instant,
     phases: HashMap<SegmentKey, f32>,
@@ -388,17 +389,9 @@ pub(crate) struct SdlReactorRenderer {
 
 impl Default for SdlReactorRenderer {
     fn default() -> Self {
-        let mut property = system_fonts::FontPropertyBuilder::new().monospace().build();
-        let sysfonts = system_fonts::query_specific(&mut property);
-        let font_bytes = system_fonts::get(
-            &system_fonts::FontPropertyBuilder::new()
-                .family(sysfonts.first().unwrap())
-                .build(),
-        )
-        .unwrap()
-        .0;
+        let font_bytes = monospace_font_bytes();
         Self {
-            buffer: SharedPixelBuffer::new(0, 0),
+            buffers: Default::default(),
             font_bytes,
             last_frame: Instant::now(),
             phases: Default::default(),
@@ -416,10 +409,8 @@ impl SdlReactorRenderer {
         hover: Option<(f32, f32)>,
         view: ViewZoom,
     ) -> Image {
-        if self.buffer.width() != width || self.buffer.height() != height {
-            self.buffer = SharedPixelBuffer::new(width, height);
-        }
-        let size = (self.buffer.width(), self.buffer.height());
+        let buffer = self.buffers.next(width, height);
+        let size = (buffer.width(), buffer.height());
         let unzoomed = Transform::fit(size);
         let transform = unzoomed.zoomed(view);
         let ttf_context = sdl2::ttf::init().unwrap();
@@ -433,7 +424,7 @@ impl SdlReactorRenderer {
         let tooltip_font = load_font((TOOLTIP_FONT_SIZE * unzoomed.scale).max(MIN_TOOLTIP_FONT_PX));
 
         let surface = Surface::from_data(
-            self.buffer.make_mut_bytes(),
+            buffer.make_mut_bytes(),
             size.0,
             size.1,
             size.0 * 4,
@@ -703,7 +694,7 @@ impl SdlReactorRenderer {
         canvas.present();
         drop(canvas);
 
-        Image::from_rgba8(self.buffer.clone())
+        Image::from_rgba8(buffer.clone())
     }
 }
 
@@ -739,8 +730,8 @@ mod snapshot {
             view.zoom_at(EMBRYO_POSITION, steps.parse().unwrap());
         }
         let mut renderer = SdlReactorRenderer::default();
-        let _ = renderer.render(&bug, 690, 420, Some(EMBRYO_POSITION), view);
-        let mut bytes = renderer.buffer.as_bytes().to_vec();
+        let image = renderer.render(&bug, 690, 420, Some(EMBRYO_POSITION), view);
+        let mut bytes = image.to_rgba8().unwrap().as_bytes().to_vec();
         let s = Surface::from_data(
             &mut bytes,
             690,

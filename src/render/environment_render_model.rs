@@ -1,4 +1,4 @@
-use super::{Camera, SpeciesColoring, SpeciesReference};
+use super::{Camera, FrameBuffers, SpeciesColoring, SpeciesReference};
 use crate::Tool;
 use bugs_lib::{
     environment::Environment,
@@ -81,14 +81,17 @@ pub trait EnvironmentRenderModel<T> {
 }
 
 pub struct EnvironmentRenderer<T> {
-    buffer: SharedPixelBuffer<Rgba8Pixel>,
+    buffers: FrameBuffers,
+    /// Size the model was initialized for.
+    size: (u32, u32),
     model: Box<dyn EnvironmentRenderModel<T>>,
 }
 
 impl<T> EnvironmentRenderer<T> {
     pub(crate) fn new<Model: EnvironmentRenderModel<T> + 'static>(model: Model) -> Self {
         Self {
-            buffer: SharedPixelBuffer::new(0, 0),
+            buffers: Default::default(),
+            size: (0, 0),
             model: Box::new(model),
         }
     }
@@ -110,15 +113,14 @@ impl<T> EnvironmentRenderer<T> {
         requested_canvas_height /= quality_deterioration;
         requested_canvas_width /= quality_deterioration;
 
-        if self.buffer.width() != requested_canvas_width
-            || self.buffer.height() != requested_canvas_height
-        {
-            self.buffer = SharedPixelBuffer::new(requested_canvas_width, requested_canvas_height);
-            self.model
-                .init((self.buffer.width(), self.buffer.height()).into());
+        let size = (requested_canvas_width, requested_canvas_height);
+        if self.size != size {
+            self.size = size;
+            self.model.init(size.into());
         }
+        let buffer = self.buffers.next(size.0, size.1);
 
-        let buffer_size: Size<u32> = (self.buffer.width(), self.buffer.height()).into();
+        let buffer_size: Size<u32> = (buffer.width(), buffer.height()).into();
         let view_port_rect: Rect<_> = (
             0.,
             0.,
@@ -132,7 +134,7 @@ impl<T> EnvironmentRenderer<T> {
             .map(|method| SpeciesColoring::new(environment, method, species_reference));
 
         self.model.render(
-            &mut self.buffer,
+            buffer,
             view_port_rect,
             environment,
             camera,
@@ -144,6 +146,6 @@ impl<T> EnvironmentRenderer<T> {
             species_coloring.as_ref(),
         );
 
-        Image::from_rgba8(self.buffer.clone())
+        Image::from_rgba8(buffer.clone())
     }
 }

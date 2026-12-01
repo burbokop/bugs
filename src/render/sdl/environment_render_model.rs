@@ -1,3 +1,4 @@
+use crate::render::sdl::monospace_font_bytes;
 use crate::{
     render::{
         composition_rgb, diet, diet_parts,
@@ -17,7 +18,6 @@ use bugs_lib::{
     range::Range,
     utils::Float,
 };
-use font_loader::system_fonts;
 use sdl2::{
     gfx::primitives::DrawRenderer, pixels::Color, render::TextureQuery, rwops::RWops,
     surface::Surface,
@@ -67,11 +67,15 @@ fn draw_drain_links<T>(
     }
 }
 
-pub struct SdlEnvironmentRenderModel {}
+pub struct SdlEnvironmentRenderModel {
+    font_bytes: Vec<u8>,
+}
 
 impl Default for SdlEnvironmentRenderModel {
     fn default() -> Self {
-        Self {}
+        Self {
+            font_bytes: monospace_font_bytes(),
+        }
     }
 }
 
@@ -109,15 +113,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
 
             let mut canvas = surface.into_canvas().unwrap();
 
-            let mut property = system_fonts::FontPropertyBuilder::new().monospace().build();
-            let sysfonts = system_fonts::query_specific(&mut property);
-            let font_bytes = system_fonts::get(
-                &system_fonts::FontPropertyBuilder::new()
-                    .family(sysfonts.first().unwrap())
-                    .build(),
-            )
-            .unwrap();
-            let rwops = RWops::from_bytes(&font_bytes.0[..]).unwrap();
+            let rwops = RWops::from_bytes(&self.font_bytes[..]).unwrap();
 
             let ttf_context = sdl2::ttf::init().map_err(|e| e.to_string()).unwrap();
 
