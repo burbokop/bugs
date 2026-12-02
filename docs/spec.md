@@ -143,7 +143,7 @@ Physiology constants live in `bug::physiology`. To tune them, use `cargo test --
 **Saves.** Saves made before this feature are not compatible.
 
 ### Rendering performance ☐
-Profiling (perf, December 2026) showed about a quarter of the main thread spent rendering. The cheap fixes are done: cached font bytes, double-buffered canvases, bit masks for "can eat". What remains:
+Profiling (perf, December 2026) showed about a quarter of the main thread spent rendering. The cheap fixes are done: cached font bytes, double-buffered canvases, bit masks for "can eat", distance checked first in nearest searches, only food in visible chunks is drawn. What remains:
 - **SDL software rendering (~15% of the main thread).** The world, neural net and bio reactor views are drawn by SDL into CPU surfaces (`Canvas<Surface>`). Where exactly the time goes inside SDL is unknown: SDL has no frame pointers, so perf can't follow its call stacks. A profile with DWARF unwinding (`perf record --call-graph dwarf`) would show it. A likely fix is drawing the world view with the GPU (Slint's renderer, or the existing Vulkan renderer extended to draw individual bugs and food) instead of SDL surfaces.
 - **Per-frame derived values.** `Food::radius` recomputes a sum and a square root for every food item on every frame, and fonts are still parsed from bytes on every frame. These could be cached: food radius when food changes, fonts per size.
 - **Rendering benchmarks.** The renderers live in the app binary, which has no benchmark harness. Moving them into a library target would allow criterion benchmarks of a frame.

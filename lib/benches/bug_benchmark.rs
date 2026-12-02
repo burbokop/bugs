@@ -419,3 +419,11 @@ criterion_main!(benches);
 // find_nearest_food (big, mixed diet)  [41.3 µs]
 // brain_forward                        [70.5 ns]   (before: 128 ns)
 // environment 30 steps (128 bugs)      [5.11 ms]   (before: 5.48 ms; 6.46 ms before #6)
+
+// #8 distance checked first in nearest searches, pinned to a P core
+// find_nearest_food (small)            [2.43 µs]   (before: 3.48 µs)
+// find_nearest_food (big)              [50.1 µs]   (before: 66.5 µs)
+// find_nearest_food (big, mixed diet)  [34.7 µs]   (before: 41.3 µs)
+// find_nearest_bug (small)             [2.09 µs]   (before: 2.93 µs)
+// find_nearest_bug (big)               [97.7 µs]   (before: 104 µs)
+// environment 30 steps (128 bugs)      [4.91 ms]   (before: 5.11 ms)
