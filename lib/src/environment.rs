@@ -323,6 +323,50 @@ fn founder_metabolism() -> Vec<(usize, Float)> {
     ]
 }
 
+/// Vision checks of the nearest searches, ordered by cost and precomputed once per search.
+struct VisionTest {
+    position: Point<Float>,
+    /// Squared range with a tiny tolerance: this is only a cheap pre-check, so it must never
+    /// reject what the exact distance check of the search (`dst < range`) accepts.
+    max_distance_sqr: Float,
+    full_circle: bool,
+    arc: Range<Angle<Float>>,
+}
+
+impl VisionTest {
+    fn new(
+        position: Point<Float>,
+        range: NoNeg<Float>,
+        vision_rotation: Angle<Float>,
+        vision_half_arc: DeltaAngle<NoNeg<Float>>,
+    ) -> Self {
+        Self {
+            position,
+            max_distance_sqr: range.unwrap() * range.unwrap() * (1. + 1e-9),
+            full_circle: vision_half_arc == DeltaAngle::from_radians(noneg_float(PI)),
+            arc: Range {
+                start: vision_rotation - vision_half_arc.unwrap(),
+                end: vision_rotation + vision_half_arc.unwrap(),
+            },
+        }
+    }
+
+    /// Cheap rejection of what is clearly out of range (no square root).
+    #[inline]
+    fn maybe_in_range(&self, other: Point<Float>) -> bool {
+        (other - self.position).len_sqr() <= self.max_distance_sqr
+    }
+
+    /// Whether the direction to `other` is within the vision arc (needs an `atan2`).
+    #[inline]
+    fn in_arc(&self, other: Point<Float>) -> bool {
+        self.full_circle
+            || (other - self.position)
+                .angle()
+                .is_contained_in(self.arc.clone())
+    }
+}
+
 pub(crate) enum EnvironmentRequest {
     Suicide,
     GiveBirth {
@@ -700,24 +744,12 @@ impl<T> Environment<T> {
         vision_half_arc: DeltaAngle<NoNeg<Float>>,
         filter: impl Fn(&Food) -> bool,
     ) -> Option<(&Food, NoNeg<Float>)> {
+        let vision = VisionTest::new(position, range, vision_rotation, vision_half_arc);
+        // cheapest tests first: distance, then the filter, then the arc
         self.food.find_nearest_filter_map(position, range, |food| {
-            if !filter(food) {
-                return None;
-            }
-            let arc = Range {
-                start: vision_rotation - vision_half_arc.unwrap(),
-                end: vision_rotation + vision_half_arc.unwrap(),
-            };
-
-            if vision_half_arc == DeltaAngle::from_radians(noneg_float(PI))
-                || (food.position().clone() - position)
-                    .angle()
-                    .is_contained_in(arc)
-            {
-                Some(food)
-            } else {
-                None
-            }
+            let food_position = food.position();
+            (vision.maybe_in_range(food_position) && filter(food) && vision.in_arc(food_position))
+                .then_some(food)
         })
     }
 
@@ -728,20 +760,12 @@ impl<T> Environment<T> {
         vision_rotation: Angle<Float>,
         vision_half_arc: DeltaAngle<NoNeg<Float>>,
     ) -> Option<(Ref<'a, Bug<T>>, NoNeg<Float>)> {
+        let vision = VisionTest::new(position, range, vision_rotation, vision_half_arc);
         self.bugs.find_nearest_filter_map(position, range, |x| {
-            x.try_borrow().ok().and_then(|other| {
-                if vision_half_arc == DeltaAngle::from_radians(noneg_float(PI))
-                    || (other.position().clone() - position)
-                        .angle()
-                        .is_contained_in(Range {
-                            start: vision_rotation - vision_half_arc.unwrap(),
-                            end: vision_rotation + vision_half_arc.unwrap(),
-                        })
-                {
-                    Some(other)
-                } else {
-                    None
-                }
+            // `try_borrow` first: it skips the bug that is searching (mutably borrowed)
+            x.try_borrow().ok().filter(|other| {
+                let other_position = other.position();
+                vision.maybe_in_range(other_position) && vision.in_arc(other_position)
             })
         })
     }

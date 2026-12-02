@@ -197,7 +197,17 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     );
                 }
             } else {
-                for food in environment.food() {
+                // Only food in chunks overlapping the view, instead of all food in the world. Food
+                // is chunked by its center, so the area is widened by the radius of the largest
+                // food expected (radius 64 needs over 500 units of resources).
+                const MAX_FOOD_RADIUS: Float = 64.;
+                let visible_food_area = view_port_rect_in_world_space
+                    .clone()
+                    .extended((MAX_FOOD_RADIUS, MAX_FOOD_RADIUS).into());
+                for food in environment
+                    .food_chunks_in_area(visible_food_area)
+                    .flat_map(|(_, chunk)| chunk)
+                {
                     let position = &transformation * &food.position();
                     let size = &transformation
                         * &Size::from((food.radius().unwrap() * 2., food.radius().unwrap() * 2.));
