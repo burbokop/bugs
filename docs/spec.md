@@ -50,7 +50,7 @@ Constraints on the recipe graph (checked by tests):
 - Resource capacity (the total of the map) is `K * growth`, with `K` a global constant, not a gene. Because capacity is linear, splitting an embryo into equal twins always gives valid bodies.
 - If growth shrinks (drain) and the map exceeds capacity, the excess is expelled.
 - Basal metabolism costs ATP in proportion to size. It also includes the upkeep of metabolic machinery: every enzyme level, consumption gene and drain strength costs ATP per second (times size) whether it is used or not. This creates pressure to drop unused pathways, like real organisms paying for tissue and organs, and keeps these genes from growing without bound. The upkeep constants are in `bug::physiology`. While it can't be paid, the bug starves: it burns growth at a fixed rate that doesn't depend on size, so a starving bug dies in bounded time.
-- A bug dies when it reaches max age or when its growth falls below a minimum.
+- A bug dies when it reaches max age or when its growth falls below half of the largest growth it ever had (and below a small absolute minimum). Starving or drained bugs don't shrink indefinitely.
 
 **Gene interpretation.** Mutation treats all genes the same, and genes may become negative.
 - Ability genes (enzyme levels, consumption rates, drain strength) are read as `max(0, x)`: a negative value switches the ability off, and a disabled ability costs no upkeep. Loss-of-function mutations are therefore possible, and a silenced gene drifts freely until a mutation switches it back on.
