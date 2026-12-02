@@ -604,8 +604,21 @@ impl SdlReactorRenderer {
                 0.
             },
             protein_color,
-            &format!("growth {:.1}/{:.1}", growth, max_growth),
+            &format!(
+                "growth {:.1}/{:.1} (min {:.1})",
+                growth,
+                max_growth,
+                bug.min_growth().unwrap()
+            ),
         );
+        // the bug dies when its growth shrinks below this ring
+        if max_growth > 0. {
+            painter.threshold_ring(
+                GROWTH_POSITION,
+                NODE_RADIUS,
+                bug.min_growth().unwrap() as f32 / max_growth,
+            );
+        }
         match bug.embryo() {
             Some(embryo) => {
                 let target = embryo.growth_target().unwrap() as f32;

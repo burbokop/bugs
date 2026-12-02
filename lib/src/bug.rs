@@ -37,6 +37,9 @@ pub mod physiology {
     pub const CAPACITY_PER_GROWTH: NoNeg<Float> = noneg_float(10.);
     /// A bug with less growth than this dies.
     pub const MIN_GROWTH: NoNeg<Float> = noneg_float(0.01);
+    /// A bug dies when its growth falls below this fraction of the largest growth it ever had
+    /// (starving or drained bugs don't shrink indefinitely).
+    pub const MIN_GROWTH_OF_PEAK: NoNeg<Float> = noneg_float(0.5);
     /// Growth burned per second when basal metabolism can't be paid with ATP at all
     /// (proportionally less when it is paid partially). Independent of size, so starving bugs
     /// die in bounded time instead of shrinking forever.
@@ -385,6 +388,8 @@ pub struct Bug<T> {
     position: Point<Float>,
     rotation: Angle<Float>,
     body: Body,
+    /// Largest growth this bug ever had.
+    peak_growth: NoNeg<Float>,
     embryo: Option<Embryo>,
     /// Resources waiting to be dropped as a pellet.
     expelled: ResourceMap,
@@ -430,6 +435,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Bug<T> {
             position: Point<Float>,
             rotation: Angle<Float>,
             body: Body,
+            /// Missing in saves made before it was introduced: the current growth is used.
+            #[serde(default)]
+            peak_growth: Option<NoNeg<Float>>,
             embryo: Option<Embryo>,
             expelled: ResourceMap,
             birth_instant: T,
@@ -454,6 +462,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Bug<T> {
         );
         bug.embryo = val.embryo;
         bug.expelled = val.expelled;
+        if let Some(peak) = val.peak_growth {
+            bug.peak_growth = peak;
+        }
         Ok(bug)
     }
 }
@@ -488,6 +499,7 @@ impl<T> Bug<T> {
             intake: Default::default(),
             drained: Default::default(),
             drain_link: None,
+            peak_growth: body.growth,
         }
     }
 
@@ -565,6 +577,22 @@ impl<T> Bug<T> {
 
     pub fn max_growth(&self) -> NoNeg<Float> {
         self.phenotype.max_growth
+    }
+
+    /// Largest growth this bug ever had.
+    pub fn peak_growth(&self) -> NoNeg<Float> {
+        self.peak_growth
+    }
+
+    /// The bug dies when its growth falls below this: half of its peak growth, and at least
+    /// [`physiology::MIN_GROWTH`].
+    pub fn min_growth(&self) -> NoNeg<Float> {
+        let of_peak = self.peak_growth * MIN_GROWTH_OF_PEAK;
+        if of_peak > MIN_GROWTH {
+            of_peak
+        } else {
+            MIN_GROWTH
+        }
     }
 
     pub fn embryo(&self) -> Option<&Embryo> {
@@ -1065,6 +1093,9 @@ impl<T> Bug<T> {
                 .resources
                 .take(Resource::Protein, if wanted < room { wanted } else { room });
             self.body.growth += taken * keep;
+            if self.body.growth > self.peak_growth {
+                self.peak_growth = self.body.growth;
+            }
             log.growth += taken.unwrap();
             log.heat += taken.limited_sub(taken * keep).unwrap();
         }
@@ -1192,7 +1223,7 @@ impl<T> Bug<T> {
             activations,
         });
 
-        if self.body.growth < MIN_GROWTH {
+        if self.body.growth < self.min_growth() {
             requests.push(EnvironmentRequest::Suicide);
         }
         requests
@@ -1418,6 +1449,38 @@ mod tests {
             let by_mask = food.presence_mask() & p.diet_mask != 0;
             assert_eq!(by_mask, p.edibility(&food) > noneg_float(0.), "{r:?}");
         }
+    }
+
+    #[test]
+    fn bug_dies_below_half_of_peak_growth() {
+        let mut bug = bug_with_embryo(Default::default(), Body::default());
+        // grown to 10: the floor is 5
+        assert_eq!(bug.peak_growth(), noneg_float(10.));
+        assert_eq!(bug.min_growth(), noneg_float(5.));
+        // shrinking (e.g. starvation or drain) doesn't lower the peak
+        bug.body.growth = noneg_float(5.5);
+        assert_eq!(bug.min_growth(), noneg_float(5.));
+        assert!(bug.body.growth >= bug.min_growth());
+        bug.body.growth = noneg_float(4.9);
+        assert!(
+            bug.body.growth < bug.min_growth(),
+            "below half of the peak: dies"
+        );
+    }
+
+    #[test]
+    fn saves_without_peak_growth_use_current_growth() {
+        let mut bug = bug_with_embryo(Default::default(), Body::default());
+        bug.body.growth = noneg_float(7.);
+        let mut json: serde_json::Value = serde_json::to_value(&bug).unwrap();
+        json.as_object_mut().unwrap().remove("peak_growth");
+        let loaded: Bug<()> = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.peak_growth(), noneg_float(7.));
+
+        // and a saved peak is kept
+        let json = serde_json::to_value(&bug).unwrap();
+        let loaded: Bug<()> = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.peak_growth(), noneg_float(10.));
     }
 
     #[test]
