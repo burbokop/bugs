@@ -897,10 +897,11 @@ mod tests {
             assert_eq!(env.speciation().registry(method).len(), 3);
         }
 
-        // ~20 simulated minutes
-        for i in 0..36_000 {
+        // ~8.6 simulated minutes: both methods split by then, while the population (and so the
+        // cost of a step) is still far below its peak.
+        for i in 0..15_500 {
             env.proceed(Duration::from_millis(1000 / 30));
-            if i % 1000 == 0 {
+            if i % 500 == 0 {
                 assert_species_in_sync(&env);
             }
             if env.bugs_count() == 0 {
