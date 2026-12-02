@@ -122,6 +122,23 @@ pub(crate) fn draw_filled_circle(
     }
 }
 
+/// Part of the segment `a`..`b` inside the canvas enlarged by `margin` on every side, if any.
+pub(crate) fn clip_segment_to_canvas(
+    canvas: &Canvas<Surface>,
+    a: (Float, Float),
+    b: (Float, Float),
+    margin: Float,
+) -> Option<((Float, Float), (Float, Float))> {
+    let (w, h) = canvas.output_size().unwrap();
+    let shift = |p: (Float, Float), by: Float| (p.0 + by, p.1 + by);
+    clip_segment(
+        shift(a, margin),
+        shift(b, margin),
+        (w as Float + 2. * margin, h as Float + 2. * margin),
+    )
+    .map(|(a, b)| (shift(a, -margin), shift(b, -margin)))
+}
+
 /// Part of the segment `a`..`b` inside `0..size` (Liang-Barsky), if any.
 fn clip_segment(
     a: (Float, Float),
