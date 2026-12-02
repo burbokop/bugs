@@ -5,7 +5,7 @@ use std::{collections::HashMap, time::Instant};
 use crate::render::sdl::monospace_font_bytes;
 
 use bugs_lib::{
-    bug::{physiology::PELLET_MIN, Bug},
+    bug::Bug,
     resources::{Resource, RECIPES, RECIPE_COUNT},
 };
 use sdl2::{
@@ -577,7 +577,7 @@ impl SdlReactorRenderer {
         {
             // fills up towards the amount at which a pellet is dropped
             let pending = bug.pending_expelled();
-            let drop_amount = PELLET_MIN.unwrap() as f32;
+            let drop_amount = bug.pellet_size().unwrap() as f32;
             painter.node(
                 WASTE_POSITION,
                 16.,

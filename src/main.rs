@@ -660,6 +660,8 @@ pub fn main() -> Result<(), PlatformError> {
         let weak_window = main_window.as_weak();
         let save_path = save_path.clone();
         let mut frame_meter = RateMeter::new(Duration::from_secs(1), Instant::now());
+        // bug id and chromosome checksum of the genes shown in the gene grid
+        let mut shown_genes: Option<(usize, u64)> = None;
         let mut last_phylogeny_update: Option<Instant> = None;
         render_timer.start(TimerMode::Repeated, render_interval, move || {
             if let Some(window) = weak_window.upgrade() {
@@ -759,18 +761,26 @@ pub fn main() -> Result<(), PlatformError> {
                         )
                         .into(),
                     );
+                    // the gene grid is rebuilt only when the genes change (e.g. irradiation)
+                    let genes_key = (bug.id(), bug.crc().to_bits());
+                    if shown_genes != Some(genes_key) {
+                        shown_genes = Some(genes_key);
+                        window.set_selected_bug_genes(
+                            bug.chromosome()
+                                .genes
+                                .iter()
+                                .map(|x| *x as f32)
+                                .collect::<Vec<_>>()[..]
+                                .into(),
+                        );
+                        window.set_selected_bug_gene_regions(
+                            (0..bug.chromosome().genes.len())
+                                .map(|i| gene_region_code(GeneRegion::of(i)))
+                                .collect::<Vec<_>>()[..]
+                                .into(),
+                        );
+                    }
                     window.set_selected_bug_info(BugInfo {
-                        genes: bug
-                            .chromosome()
-                            .genes
-                            .iter()
-                            .map(|x| *x as f32)
-                            .collect::<Vec<_>>()[..]
-                            .into(),
-                        gene_regions: (0..bug.chromosome().genes.len())
-                            .map(|i| gene_region_code(GeneRegion::of(i)))
-                            .collect::<Vec<_>>()[..]
-                            .into(),
                         age: bug.age(state.environment.now().clone()).unwrap() as f32,
                         color: color_to_slint_rgba_f32_color(bug.color()).into(),
                         id: bug.id() as i32,

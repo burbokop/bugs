@@ -72,8 +72,12 @@ pub mod physiology {
     /// An embryo with less than this left after reabsorbing is aborted.
     pub const EMPTY_EMBRYO: NoNeg<Float> = noneg_float(1e-6);
 
-    /// Expelled resources are dropped as a pellet once there is at least this much of them.
-    pub const PELLET_MIN: NoNeg<Float> = noneg_float(0.5);
+    /// Expelled resources are dropped as a pellet once there is at least this much of them per
+    /// unit of size. Waste production scales with size too, so bugs of any size drop pellets at
+    /// a similar rate.
+    pub const PELLET_PER_SIZE: NoNeg<Float> = noneg_float(0.5);
+    /// Smallest pellet, so tiny bugs don't drop crumbs every step.
+    pub const MIN_PELLET: NoNeg<Float> = noneg_float(0.05);
 }
 
 use physiology::*;
@@ -568,9 +572,19 @@ impl<T> Bug<T> {
     }
 
     /// Expelled resources (waste, overflow, drained) not yet dropped as a pellet.
-    /// A pellet is dropped once their total reaches [`physiology::PELLET_MIN`].
+    /// A pellet is dropped once their total reaches [`Self::pellet_size`].
     pub fn pending_expelled(&self) -> &ResourceMap {
         &self.expelled
+    }
+
+    /// Amount of expelled resources at which they are dropped as a pellet. Scales with size.
+    pub fn pellet_size(&self) -> NoNeg<Float> {
+        let size = PELLET_PER_SIZE * self.size();
+        if size < MIN_PELLET {
+            MIN_PELLET
+        } else {
+            size
+        }
     }
 
     /// Whether this bug is able to consume `resource` from food.
@@ -1146,7 +1160,7 @@ impl<T> Bug<T> {
                     log.expelled.add(r, taken);
                 }
             }
-            if self.expelled.total() >= PELLET_MIN {
+            if self.expelled.total() >= self.pellet_size() {
                 requests.push(EnvironmentRequest::PlaceFood(FoodCreateInfo {
                     position: self.position,
                     resources: self.expelled.take_all(),

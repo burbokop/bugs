@@ -88,7 +88,7 @@ Constraints on the recipe graph (checked by tests):
 **Food.**
 - Food is a resource map; its radius depends on its total.
 - A bug only sees and eats food it can consume. Each consumption gene sets the rate for one resource.
-- Expelled resources (waste, overflow, drained resources) are collected in a buffer and dropped as a pellet with that exact composition. A bug never sees or eats pellets it dropped itself.
+- Expelled resources (waste, overflow, drained resources) are collected in a buffer and dropped as a pellet with that exact composition once the buffer reaches 0.5 × the bug's size (at least 0.05). A bug never sees or eats pellets it dropped itself.
 - A corpse is dropped as one pellet containing everything: the resource map, growth (as protein) and the embryo.
 
 **Waste.** For each resource, a waste gene sets a threshold as a fraction of capacity. Anything above the threshold is expelled. A threshold ≥ 1 means "never expel".

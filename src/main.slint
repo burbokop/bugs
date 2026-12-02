@@ -32,9 +32,6 @@ export struct BugBrainLog {
 
 export struct BugInfo  {
     id: int,
-    genes: [float],
-    /// What each gene encodes, see `gene_region_code` in main.rs.
-    gene-regions: [int],
     x: float,
     y: float,
     rotation: angle,
@@ -339,6 +336,27 @@ global Utils {
     pure public function color-to-string(c: color) -> string {
         return "(" + c.alpha + ", " + c.red + ", " + c.green + ", " + c.blue + ")";
     }
+
+    /// Name of a gene region code produced by `gene_region_code` in main.rs.
+    pure public function gene-region-name(code: int) -> string {
+        return code == 0 || code == 1 ? "brain: first layer weight"
+            : code == 2 || code == 3 ? "brain: second layer weight"
+            : code == 4 ? "brain: first layer bias"
+            : code == 5 ? "brain: second layer bias"
+            : code == 6 ? "max age"
+            : code == 7 ? "size"
+            : code == 8 ? "embryo size per size"
+            : code == 9 ? "vision range"
+            : code == 10 ? "color"
+            : code == 11 ? "newborn size"
+            : code == 12 ? "embryo growth share"
+            : code == 13 ? "provision"
+            : code == 14 ? "consumption"
+            : code == 15 ? "waste threshold"
+            : code == 16 ? "enzyme"
+            : code == 17 ? "drain strength"
+            : "not used";
+    }
 }
 
 export enum DisplayTool {
@@ -359,6 +377,11 @@ export component MainWindow inherits Window {
     in property <float> desired_tps;
     in property <EnvInfo> env-info;
     in property <BugInfo> selected-bug-info;
+    /// Set only when the selected bug or its genes change (not every frame): rebuilding the
+    /// gene grid's hundreds of cells is expensive.
+    in property <[float]> selected-bug-genes;
+    /// What each gene encodes, see `gene_region_code` in main.rs.
+    in property <[int]> selected-bug-gene-regions;
     in property <BugBrainLog> selected-bug-last-brain-log;
     in property <DisplayTool> active-tool;
     in property <int> quality_deterioration;
@@ -627,22 +650,23 @@ export component MainWindow inherits Window {
 
             genes-area := Rectangle {
                 property <int> columns: 32;
-                property <int> rows: max(1, (root.selected-bug-info.genes.length / self.columns).ceil());
+                property <int> rows: max(1, (root.selected-bug-genes.length / self.columns).ceil());
                 property <length> cell: min(self.width / self.columns, self.height / self.rows);
 
-                for gene[index] in root.selected-bug-info.genes: Rectangle {
+                for gene[index] in root.selected-bug-genes: gene-cell := Rectangle {
                     x: mod(index, genes-area.columns) * genes-area.cell;
                     y: (index / genes-area.columns).floor() * genes-area.cell;
 
                     width: genes-area.cell;
                     height: genes-area.cell;
 
-                    property <int> region: root.selected-bug-info.gene-regions[index];
+                    property <int> region: root.selected-bug-gene-regions[index];
 
-                    Text {
+                    // values only where they are readable (hover shows them otherwise)
+                    if genes-area.cell >= 14px: Text {
                         font-size: genes-area.cell / 2;
                         text: (gene * 10).round() / 10;
-                        color: root.inv-color (parent.background);
+                        color: root.inv-color(gene-cell.background);
                     }
 
                     // Codes are produced by `gene_region_code` in main.rs
@@ -666,6 +690,30 @@ export component MainWindow inherits Window {
                         : self.region == 16 ? #3a86ff  // enzymes
                         : self.region == 17 ? #8d0801  // drain
                         : #001219;                     // not used
+                }
+
+                gene-touch := TouchArea {
+                    property <int> cell-column: (self.mouse-x / genes-area.cell).floor();
+                    property <int> cell-row: (self.mouse-y / genes-area.cell).floor();
+                    property <int> index: self.cell-row * genes-area.columns + self.cell-column;
+                    property <bool> valid: self.has-hover && self.cell-column >= 0 && self.cell-column < genes-area.columns
+                        && self.index >= 0 && self.index < root.selected-bug-genes.length;
+                }
+
+                if gene-touch.valid: Rectangle {
+                    x: min(gene-touch.mouse-x + 12px, max(0px, genes-area.width - self.width));
+                    y: gene-touch.mouse-y >= self.height + 6px ? gene-touch.mouse-y - self.height - 6px : gene-touch.mouse-y + 16px;
+                    width: gene-tooltip.preferred-width + 12px;
+                    height: gene-tooltip.preferred-height + 8px;
+                    background: #ffffffee;
+                    border-color: #2f4858;
+                    border-width: 1px;
+
+                    gene-tooltip := Text {
+                        font-size: FontSizes.body;
+                        color: #2f4858;
+                        text: "gene #\{gene-touch.index}: \{(root.selected-bug-genes[gene-touch.index] * 1000).round() / 1000}\n\{Utils.gene-region-name(root.selected-bug-gene-regions[gene-touch.index])}";
+                    }
                 }
             }
 
