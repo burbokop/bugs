@@ -405,6 +405,9 @@ pub struct Environment<T> {
     next_food_id: usize,
     next_bug_id: usize,
     iteration: usize,
+    /// Requests of the current step, kept between steps to reuse its allocation.
+    #[serde(skip)]
+    request_buffer: Vec<EnvironmentRequest>,
 }
 
 impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
@@ -454,6 +457,7 @@ impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
             next_food_id: val.next_food_id,
             next_bug_id: val.next_bug_id,
             iteration: val.iteration,
+            request_buffer: Default::default(),
         })
     }
 }
@@ -489,6 +493,7 @@ impl<T> Environment<T> {
             next_food_id,
             next_bug_id: 0,
             iteration: 0,
+            request_buffer: Default::default(),
         };
 
         for create_info in bugs {
@@ -546,6 +551,7 @@ impl<T> Environment<T> {
             next_bug_id: 0,
             next_food_id,
             iteration: 0,
+            request_buffer: Default::default(),
         };
 
         let founder = Bug::give_birth_to_founder(
@@ -592,24 +598,32 @@ impl<T> Environment<T> {
             }
         }
 
-        let mut requests: Vec<(Requester<T>, Vec<EnvironmentRequest>)> = Default::default();
+        // All requests go to one buffer reused across steps (no allocation per bug), each
+        // requester is stored with the end of its requests in the buffer.
+        let mut buffer = std::mem::take(&mut self.request_buffer);
+        let mut requesters: Vec<(Requester<T>, usize)> =
+            Vec::with_capacity(self.food_sources.len() + self.bugs.len());
         {
             let now = self.now().clone();
             for food_source in &mut self.food_sources {
-                let r = food_source.as_ref().borrow_mut().proceed(&now, rng);
-                requests.push((Requester::FoodSource(food_source.clone()), r));
+                buffer.extend(food_source.as_ref().borrow_mut().proceed(&now, rng));
+                requesters.push((Requester::FoodSource(food_source.clone()), buffer.len()));
             }
         }
 
         for b in self.bugs.iter() {
-            let r = b.as_ref().borrow_mut().proceed(&self, dt, rng);
-            requests.push((Requester::Bug(b.clone()), r));
+            b.as_ref().borrow_mut().proceed(&self, dt, rng, &mut buffer);
+            requesters.push((Requester::Bug(b.clone()), buffer.len()));
         }
 
         self.bugs.shuffle();
 
-        for (requester, requests) in requests {
-            for request in requests {
+        let mut all_requests = buffer.drain(..);
+        let mut start = 0;
+        for (requester, end) in requesters {
+            let count = end - start;
+            start = end;
+            for request in all_requests.by_ref().take(count) {
                 match request {
                     EnvironmentRequest::Suicide => {
                         let (position, id, species, remains) = {
@@ -697,6 +711,9 @@ impl<T> Environment<T> {
                 }
             }
         }
+
+        drop(all_requests);
+        self.request_buffer = buffer;
 
         if self.speciation.recluster_due(&self.now) {
             let mut members: Vec<_> = self.bugs.iter().map(|b| b.borrow_mut()).collect();
