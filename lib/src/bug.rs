@@ -935,11 +935,10 @@ impl<T> Bug<T> {
         env: &Environment<T>,
         dt: Duration,
         rng: &mut R,
-    ) -> Vec<EnvironmentRequest>
-    where
+        requests: &mut Vec<EnvironmentRequest>,
+    ) where
         T: TimePoint + Clone,
     {
-        let mut requests: Vec<EnvironmentRequest> = Default::default();
         let t = NoNeg::wrap(dt.as_secs_f64()).unwrap();
         // Amounts in `log` are per step until converted into per second rates at the end
         let mut log = ReactorLog {
@@ -952,7 +951,7 @@ impl<T> Bug<T> {
         let age = self.age(env.now().clone());
         if age > noneg_float(1.) {
             requests.push(EnvironmentRequest::Suicide);
-            return requests;
+            return;
         }
 
         struct NearestFoodInfo<'a> {
@@ -1226,7 +1225,6 @@ impl<T> Bug<T> {
         if self.body.growth < self.min_growth() {
             requests.push(EnvironmentRequest::Suicide);
         }
-        requests
     }
 }
 

@@ -427,3 +427,8 @@ criterion_main!(benches);
 // find_nearest_bug (small)             [2.09 µs]   (before: 2.93 µs)
 // find_nearest_bug (big)               [97.7 µs]   (before: 104 µs)
 // environment 30 steps (128 bugs)      [4.91 ms]   (before: 5.11 ms)
+
+// #9 exact fast paths for angle normalization, shared request buffer, pinned to a P core
+// (the benchmark world changed with pellet size and the growth floor: 125 bugs)
+// find_nearest_bug (big)               [94.3 µs]   (before: 96.9 µs)
+// environment 30 steps (125 bugs)      [5.15 ms]   (before: 5.38 ms)

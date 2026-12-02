@@ -2,10 +2,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::range::Range;
 
-use super::{Abs, Cos, DegToRad, IsNeg, NoNeg, Pi, RadToDeg, RemEuclid, Sin, Two, Zero};
+use super::{
+    Abs, Cos, DegToRad, IsNeg, NoNeg, Pi, RadToDeg, RemEuclid, RemTruncated, Sin, Two, Zero,
+};
 use std::{
     fmt::Display,
-    ops::{Add, AddAssign, Div, Mul, Rem, Sub},
+    ops::{Add, AddAssign, Div, Mul, Sub},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -131,14 +133,19 @@ impl<T> DeltaAngle<T> {
     /// Result in range -PI*2..PI*2
     pub(crate) fn radians(self) -> T
     where
-        T: Pi + Two + Mul<Output = T> + Rem<Output = T>,
+        T: Pi + Two + Mul<Output = T> + RemTruncated<Output = T>,
     {
         normalize_delta_radians(self.value)
     }
 
     pub fn degrees(self) -> T
     where
-        T: Pi + Two + Mul<Output = T> + Mul<f64, Output = T> + Div<Output = T> + Rem<Output = T>,
+        T: Pi
+            + Two
+            + Mul<Output = T>
+            + Mul<f64, Output = T>
+            + Div<Output = T>
+            + RemTruncated<Output = T>,
     {
         normalize_delta_radians(self.value) / T::pi() * 180.
     }
@@ -247,9 +254,9 @@ where
 
 fn normalize_delta_radians<T>(value: T) -> T
 where
-    T: Pi + Two + Mul<Output = T> + Rem<Output = T>,
+    T: Pi + Two + Mul<Output = T> + RemTruncated<Output = T>,
 {
-    value.rem(T::pi() * T::two())
+    value.rem_truncated(T::pi() * T::two())
 }
 
 impl<T: IsNeg> IsNeg for DeltaAngle<T> {

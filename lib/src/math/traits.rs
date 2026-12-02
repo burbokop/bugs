@@ -109,20 +109,61 @@ pub trait RemEuclid<Rhs = Self> {
     fn rem_euclid(self, rhs: Rhs) -> Self::Output;
 }
 
-impl RemEuclid for f32 {
-    type Output = f32;
+/// Fast paths of `rem_euclid` and `%` for values within two periods (the usual case for angles),
+/// avoiding `fmod`. Results are bit-identical to the standard functions:
+/// - within `[0, rhs)` both return the value unchanged,
+/// - within `(-rhs, 0)` `rem_euclid` returns `value + rhs`, which is computed the same way,
+/// - within `[rhs, 2 * rhs)` and `(-2 * rhs, -rhs]` the results are `value ∓ rhs`, which is exact
+///   (Sterbenz lemma), as is `fmod`.
+///
+/// `-rhs` itself is left to the standard functions, which return `-0.0` there.
+macro_rules! fast_rem_impls {
+    ($t:ty) => {
+        impl RemEuclid for $t {
+            type Output = $t;
 
-    fn rem_euclid(self, rhs: Self) -> Self::Output {
-        self.rem_euclid(rhs)
-    }
+            #[inline]
+            fn rem_euclid(self, rhs: Self) -> Self::Output {
+                if rhs > 0. {
+                    if self >= 0. && self < rhs {
+                        return self;
+                    } else if self > -rhs && self < 0. {
+                        return self + rhs;
+                    } else if self >= rhs && self < rhs * 2. {
+                        return self - rhs;
+                    }
+                }
+                <$t>::rem_euclid(self, rhs)
+            }
+        }
+
+        impl RemTruncated for $t {
+            type Output = $t;
+
+            #[inline]
+            fn rem_truncated(self, rhs: Self) -> Self::Output {
+                if rhs > 0. {
+                    if self > -rhs && self < rhs {
+                        return self;
+                    } else if self >= rhs && self < rhs * 2. {
+                        return self - rhs;
+                    } else if self > -rhs * 2. && self < -rhs {
+                        return self + rhs;
+                    }
+                }
+                self % rhs
+            }
+        }
+    };
 }
 
-impl RemEuclid for f64 {
-    type Output = f64;
+fast_rem_impls!(f32);
+fast_rem_impls!(f64);
 
-    fn rem_euclid(self, rhs: Self) -> Self::Output {
-        self.rem_euclid(rhs)
-    }
+/// Remainder with the sign of the dividend, like `%`.
+pub trait RemTruncated<Rhs = Self> {
+    type Output;
+    fn rem_truncated(self, rhs: Rhs) -> Self::Output;
 }
 
 pub trait Abs {
@@ -325,5 +366,45 @@ impl DegToRad for f64 {
 
     fn deg_to_rad(self) -> Self::Output {
         self / 180. * std::f64::consts::PI
+    }
+}
+
+#[cfg(test)]
+mod rem_tests {
+    use super::{RemEuclid, RemTruncated};
+    use rand::{Rng, SeedableRng};
+
+    #[test]
+    fn fast_rem_paths_are_bit_identical_to_std() {
+        let period = std::f64::consts::PI * 2.;
+        let mut rng = rand_pcg::Pcg64::seed_from_u64(3);
+        let mut values: Vec<f64> = (0..1_000_000)
+            .map(|_| rng.random_range(-5. * period..5. * period))
+            .collect();
+        for k in -4..=4 {
+            let edge = period * k as f64;
+            values.extend([edge, edge.next_up(), edge.next_down()]);
+        }
+        values.extend([
+            0.,
+            -0.,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::NAN,
+            f64::INFINITY,
+        ]);
+        for v in values {
+            let euclid = RemEuclid::rem_euclid(v, period);
+            assert_eq!(
+                euclid.to_bits(),
+                f64::rem_euclid(v, period).to_bits(),
+                "rem_euclid {v:e}"
+            );
+            assert_eq!(
+                v.rem_truncated(period).to_bits(),
+                (v % period).to_bits(),
+                "% {v:e}"
+            );
+        }
     }
 }
