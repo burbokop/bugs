@@ -1141,9 +1141,9 @@ mod tests {
             assert_eq!(env.speciation().registry(method).len(), 3);
         }
 
-        // ~8.6 simulated minutes: both methods split by then, while the population (and so the
-        // cost of a step) is still far below its peak.
-        for i in 0..15_500 {
+        // ~12.2 simulated minutes: both methods split by then (at ~11.1 minutes, ~10% margin),
+        // while the population (and so the cost of a step) is still far below its peak.
+        for i in 0..22_000 {
             env.proceed(Duration::from_millis(1000 / 30));
             if i % 500 == 0 {
                 assert_species_in_sync(&env);
