@@ -14,6 +14,100 @@ use sdl2::{
 use super::{color_to_sdl2_rgba_color, point_to_sdl2_point, rect_to_sdl2_rect};
 use crate::render::{allocate_cells, diet, diet_parts};
 
+/// Outline of a circle with `center` and `radius` in canvas pixels, which may be far outside
+/// the canvas and larger than SDL's 16 bit coordinates.
+///
+/// SDL_gfx walks every point of a circle and clips pixel by pixel, so a huge circle (e.g. a food
+/// source of the "circle" preset) costs a lot even when almost nothing of it is visible. So:
+/// - nothing is drawn if the outline can't touch the canvas (the canvas is entirely inside the
+///   circle, or the circle entirely outside the canvas),
+/// - small circles with coordinates within 16 bit range are drawn by SDL as before,
+/// - others are drawn as short segments clipped to the canvas.
+pub(crate) fn draw_circle_outline(
+    canvas: &mut Canvas<Surface>,
+    center: (Float, Float),
+    radius: Float,
+    color: sdl2::pixels::Color,
+) {
+    use sdl2::gfx::primitives::DrawRenderer as _;
+    if !(radius > 0.) {
+        return;
+    }
+    let (w, h) = canvas.output_size().unwrap();
+    let (w, h) = (w as Float, h as Float);
+    let corners = [(0., 0.), (w, 0.), (0., h), (w, h)];
+    let distance =
+        |(x, y): (Float, Float)| ((x - center.0).powi(2) + (y - center.1).powi(2)).sqrt();
+    let farthest = corners.into_iter().map(distance).fold(0., Float::max);
+    let nearest = distance((center.0.clamp(0., w), center.1.clamp(0., h)));
+    if farthest < radius || nearest > radius {
+        return;
+    }
+
+    const SDL_SAFE: Float = 8192.;
+    if radius < 2048. && center.0.abs() < SDL_SAFE && center.1.abs() < SDL_SAFE {
+        canvas
+            .circle(center.0 as i16, center.1 as i16, radius as i16, color)
+            .unwrap();
+        return;
+    }
+
+    // Segments short enough that the outline deviates from the true circle by under a pixel
+    // (sagitta r * (1 - cos(pi / n)) < 0.5), capped for very large circles.
+    let segments =
+        ((std::f64::consts::PI / (1. - 0.5 / radius).acos()).ceil() as usize).clamp(64, 8192);
+    let point = |k: usize| {
+        let a = k as Float / segments as Float * std::f64::consts::TAU;
+        (center.0 + radius * a.cos(), center.1 + radius * a.sin())
+    };
+    let mut previous = point(0);
+    for k in 1..=segments {
+        let next = point(k);
+        if let Some((a, b)) = clip_segment(previous, next, (w, h)) {
+            canvas
+                .line(a.0 as i16, a.1 as i16, b.0 as i16, b.1 as i16, color)
+                .unwrap();
+        }
+        previous = next;
+    }
+}
+
+/// Part of the segment `a`..`b` inside `0..size` (Liang-Barsky), if any.
+fn clip_segment(
+    a: (Float, Float),
+    b: (Float, Float),
+    size: (Float, Float),
+) -> Option<((Float, Float), (Float, Float))> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1): (Float, Float) = (0., 1.);
+    for (p, q) in [
+        (-dx, a.0),
+        (dx, size.0 - a.0),
+        (-dy, a.1),
+        (dy, size.1 - a.1),
+    ] {
+        if p == 0. {
+            if q < 0. {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0. {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+            if t0 > t1 {
+                return None;
+            }
+        }
+    }
+    Some((
+        (a.0 + t0 * dx, a.1 + t0 * dy),
+        (a.0 + t1 * dx, a.1 + t1 * dy),
+    ))
+}
+
 fn draw_centered_text(
     canvas: &mut Canvas<Surface>,
     font: &Font,
@@ -362,5 +456,26 @@ pub(crate) fn draw_crc_chunks_simplified<T>(
                     .unwrap();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip_segment;
+
+    #[test]
+    fn clip_segment_cases() {
+        let size = (100., 50.);
+        // fully inside: unchanged
+        assert_eq!(
+            clip_segment((10., 10.), (20., 30.), size),
+            Some(((10., 10.), (20., 30.)))
+        );
+        // crossing the left and right edges
+        let ((ax, ay), (bx, by)) = clip_segment((-50., 25.), (150., 25.), size).unwrap();
+        assert_eq!((ax, ay, bx, by), (0., 25., 100., 25.));
+        // entirely outside
+        assert_eq!(clip_segment((-50., -10.), (150., -10.), size), None);
+        assert_eq!(clip_segment((200., 0.), (300., 50.), size), None);
     }
 }

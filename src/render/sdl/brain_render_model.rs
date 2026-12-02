@@ -318,29 +318,25 @@ fn draw_connections<const INPUT_SIZE: usize, const OUTPUT_SIZE: usize>(
             let point0 = transform.point((x0, (40 + 40 * (off_i + i)) as i32));
             let point1 = transform.point((x1, (40 + 40 * (off_j + j)) as i32));
 
-            canvas
-                .aa_line(
-                    point0.0 as i16,
-                    point0.1 as i16,
-                    point1.0 as i16,
-                    point1.1 as i16,
-                    if w >= 0. {
-                        Color::RGBA(
-                            connection_color.r,
-                            connection_color.g,
-                            connection_color.b,
-                            (w.abs() / max_weight * 255.) as u8,
-                        )
-                    } else {
-                        Color::RGBA(
-                            negative_connection_color.r,
-                            negative_connection_color.g,
-                            negative_connection_color.b,
-                            (w.abs() / max_weight * 255.) as u8,
-                        )
-                    },
-                )
-                .unwrap();
+            // Opacity shows the weight. Fully transparent lines are skipped: anti-aliased lines
+            // are drawn pixel by pixel, and most weights are usually zero.
+            let alpha = (w.abs() / max_weight * 255.) as u8;
+            if alpha > 0 {
+                let color = if w >= 0. {
+                    connection_color
+                } else {
+                    negative_connection_color
+                };
+                canvas
+                    .aa_line(
+                        point0.0 as i16,
+                        point0.1 as i16,
+                        point1.0 as i16,
+                        point1.1 as i16,
+                        Color::RGBA(color.r, color.g, color.b, alpha),
+                    )
+                    .unwrap();
+            }
 
             if selected_node.is_some() {
                 let center = (Point::from(point0) + Point::from(point1)) / 2;
