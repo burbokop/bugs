@@ -3,9 +3,10 @@ use crate::{
     render::{
         composition_rgb, diet, diet_parts,
         sdl::{
-            color_to_sdl2_rgba_color, draw_bug_chunks, draw_bug_chunks_simplified,
-            draw_circle_outline, draw_crc_chunks_simplified, draw_diet_chunks_simplified,
-            draw_filled_circle, draw_food_chunks, draw_food_chunks_simplified, rect_to_sdl2_rect,
+            clip_segment_to_canvas, color_to_sdl2_rgba_color, draw_bug_chunks,
+            draw_bug_chunks_simplified, draw_circle_outline, draw_crc_chunks_simplified,
+            draw_diet_chunks_simplified, draw_filled_circle, draw_food_chunks,
+            draw_food_chunks_simplified, rect_to_sdl2_rect,
         },
         Camera, EnvironmentRenderModel, SpeciesColoring,
     },
@@ -26,12 +27,19 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::f64::consts::PI;
 
 /// Line from each drained bug to its drainer with dots flowing towards the drainer.
+///
+/// Only links near the view are considered, and lines are clipped to the canvas before SDL
+/// gets them: SDL_gfx rasterizes thick lines fully and clips pixel by pixel, and coordinates
+/// far outside the canvas overflow its 16 bit integers.
 fn draw_drain_links<T>(
     canvas: &mut sdl2::render::Canvas<Surface>,
     environment: &Environment<T>,
+    view_port_rect_in_world_space: &Rect<Float>,
     transformation: &Matrix<Float>,
     scale: Float,
 ) {
+    // more than the longest possible link (drain reaches within the eat range)
+    const MAX_LINK_LENGTH: Float = 128.;
     const DOTS: usize = 4;
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -39,30 +47,48 @@ fn draw_drain_links<T>(
         .as_secs_f64();
     let line_color = Color::RGBA(140, 20, 40, 160);
     let dot_color = Color::RGB(210, 64, 84);
-    let dot_radius = (3. * scale).clamp(1., 6.) as i16;
-    for bug in environment.bugs() {
+    let dot_radius = (3. * scale).clamp(1., 6.);
+    let line_width = (2. * scale).clamp(1., 4.);
+    let (canvas_w, canvas_h) = canvas.output_size().unwrap();
+    let area = view_port_rect_in_world_space
+        .clone()
+        .extended((MAX_LINK_LENGTH, MAX_LINK_LENGTH).into());
+    for bug in environment
+        .bug_chunks_in_area(area)
+        .flat_map(|(_, chunk)| chunk)
+        .filter_map(|bug| bug.try_borrow().ok())
+    {
         let Some(link) = bug.drain_link() else {
             continue;
         };
         let from = transformation * &link.target_position;
         let to = transformation * &bug.position();
+        let (from, to) = ((*from.x(), *from.y()), (*to.x(), *to.y()));
+        let Some((a, b)) = clip_segment_to_canvas(canvas, from, to, line_width) else {
+            continue;
+        };
         canvas
             .thick_line(
-                *from.x() as i16,
-                *from.y() as i16,
-                *to.x() as i16,
-                *to.y() as i16,
-                (2. * scale).clamp(1., 4.) as u8,
+                a.0 as i16,
+                a.1 as i16,
+                b.0 as i16,
+                b.1 as i16,
+                line_width as u8,
                 line_color,
             )
             .unwrap();
         for k in 0..DOTS {
             let t = (time * 1.5 + k as f64 / DOTS as f64).fract();
-            let x = from.x() + (to.x() - from.x()) * t;
-            let y = from.y() + (to.y() - from.y()) * t;
-            canvas
-                .filled_circle(x as i16, y as i16, dot_radius, dot_color)
-                .unwrap();
+            let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            let on_canvas = x > -dot_radius
+                && y > -dot_radius
+                && x < canvas_w as Float + dot_radius
+                && y < canvas_h as Float + dot_radius;
+            if on_canvas {
+                canvas
+                    .filled_circle(x as i16, y as i16, dot_radius as i16, dot_color)
+                    .unwrap();
+            }
         }
     }
 }
@@ -260,7 +286,13 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     EnvironmentDisplayMode::Diet => {}
                 }
 
-                draw_drain_links(&mut canvas, environment, &transformation, scale);
+                draw_drain_links(
+                    &mut canvas,
+                    environment,
+                    &view_port_rect_in_world_space,
+                    &transformation,
+                    scale,
+                );
 
                 canvas.set_draw_color(Color::RGB(255, 183, 195));
                 for bug in environment.bugs() {
