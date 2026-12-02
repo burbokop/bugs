@@ -5,7 +5,7 @@ use crate::{
         sdl::{
             color_to_sdl2_rgba_color, draw_bug_chunks, draw_bug_chunks_simplified,
             draw_circle_outline, draw_crc_chunks_simplified, draw_diet_chunks_simplified,
-            draw_food_chunks, draw_food_chunks_simplified, rect_to_sdl2_rect,
+            draw_filled_circle, draw_food_chunks, draw_food_chunks_simplified, rect_to_sdl2_rect,
         },
         Camera, EnvironmentRenderModel, SpeciesColoring,
     },
@@ -212,14 +212,12 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
 
                     if view_port_rect.contains(&aabb) || view_port_rect.instersects(&aabb) {
                         let (r, g, b) = composition_rgb(food.resources()).unwrap_or((73, 54, 87));
-                        canvas
-                            .filled_circle(
-                                *position.x() as i16,
-                                *position.y() as i16,
-                                (size.w().max(*size.h()) / 2.) as i16,
-                                Color::RGB(r, g, b),
-                            )
-                            .unwrap();
+                        draw_filled_circle(
+                            &mut canvas,
+                            (*position.x(), *position.y()),
+                            size.w().max(*size.h()) / 2.,
+                            Color::RGB(r, g, b),
+                        );
                     }
                 }
 
@@ -577,24 +575,17 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
             if let Some(tool_action_point) = tool_action_point {
                 let tool_action_point = &transformation * &tool_action_point;
                 if active_tool == Tool::Nuke {
+                    let center = (*tool_action_point.x(), *tool_action_point.y());
+                    let radius = NUKE_RADIUS.unwrap() * scale;
                     if tool_action_active {
-                        canvas
-                            .filled_circle(
-                                *tool_action_point.x() as i16,
-                                *tool_action_point.y() as i16,
-                                (NUKE_RADIUS.unwrap() * scale) as i16,
-                                Color::RGBA(255, 183, 3, 64),
-                            )
-                            .unwrap()
+                        draw_filled_circle(
+                            &mut canvas,
+                            center,
+                            radius,
+                            Color::RGBA(255, 183, 3, 64),
+                        )
                     } else {
-                        canvas
-                            .circle(
-                                *tool_action_point.x() as i16,
-                                *tool_action_point.y() as i16,
-                                (NUKE_RADIUS.unwrap() * scale) as i16,
-                                Color::RGB(255, 183, 3),
-                            )
-                            .unwrap()
+                        draw_circle_outline(&mut canvas, center, radius, Color::RGB(255, 183, 3))
                     }
                 } else if active_tool == Tool::Food || active_tool == Tool::SpawnBug {
                     canvas

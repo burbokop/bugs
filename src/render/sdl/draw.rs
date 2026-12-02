@@ -72,6 +72,56 @@ pub(crate) fn draw_circle_outline(
     }
 }
 
+/// Filled circle with `center` and `radius` in canvas pixels, which may be far outside the
+/// canvas and larger than SDL's 16 bit coordinates.
+///
+/// SDL_gfx computes circle spans in 16 bit integers: with a large radius (e.g. food when zoomed
+/// far in) they overflow and the circle disappears or garbage spans fill the screen. So small
+/// circles are drawn by SDL as before, large ones as horizontal spans computed in floating point
+/// and clipped to the canvas (at most one per row).
+pub(crate) fn draw_filled_circle(
+    canvas: &mut Canvas<Surface>,
+    center: (Float, Float),
+    radius: Float,
+    color: sdl2::pixels::Color,
+) {
+    use sdl2::gfx::primitives::DrawRenderer as _;
+    if !(radius > 0.) {
+        return;
+    }
+    let (w, h) = canvas.output_size().unwrap();
+    let (w, h) = (w as Float, h as Float);
+    let nearest = ((center.0.clamp(0., w) - center.0).powi(2)
+        + (center.1.clamp(0., h) - center.1).powi(2))
+    .sqrt();
+    if nearest > radius {
+        return;
+    }
+
+    const SDL_SAFE: Float = 8192.;
+    if radius < 512. && center.0.abs() < SDL_SAFE && center.1.abs() < SDL_SAFE {
+        canvas
+            .filled_circle(center.0 as i16, center.1 as i16, radius as i16, color)
+            .unwrap();
+        return;
+    }
+
+    let first_row = (center.1 - radius).floor().max(0.) as i32;
+    let last_row = (center.1 + radius).ceil().min(h - 1.) as i32;
+    for y in first_row..=last_row {
+        let dy = y as Float + 0.5 - center.1;
+        if dy.abs() > radius {
+            continue;
+        }
+        let dx = (radius * radius - dy * dy).sqrt();
+        let x0 = (center.0 - dx).round().max(0.);
+        let x1 = (center.0 + dx).round().min(w - 1.);
+        if x0 <= x1 {
+            canvas.hline(x0 as i16, x1 as i16, y as i16, color).unwrap();
+        }
+    }
+}
+
 /// Part of the segment `a`..`b` inside `0..size` (Liang-Barsky), if any.
 fn clip_segment(
     a: (Float, Float),
