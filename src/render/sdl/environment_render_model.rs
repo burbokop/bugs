@@ -4,8 +4,8 @@ use crate::{
         composition_rgb, diet, diet_parts,
         sdl::{
             color_to_sdl2_rgba_color, draw_bug_chunks, draw_bug_chunks_simplified,
-            draw_crc_chunks_simplified, draw_diet_chunks_simplified, draw_food_chunks,
-            draw_food_chunks_simplified, rect_to_sdl2_rect,
+            draw_circle_outline, draw_crc_chunks_simplified, draw_diet_chunks_simplified,
+            draw_food_chunks, draw_food_chunks_simplified, rect_to_sdl2_rect,
         },
         Camera, EnvironmentRenderModel, SpeciesColoring,
     },
@@ -147,16 +147,12 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                             ))
                             .unwrap();
                     }
-                    FoodSourceShape::Circle { radius } => {
-                        canvas
-                            .circle(
-                                *position.x() as i16,
-                                *position.y() as i16,
-                                (radius.unwrap() * scale) as i16,
-                                Color::RGB(0, 255, 87),
-                            )
-                            .unwrap();
-                    }
+                    FoodSourceShape::Circle { radius } => draw_circle_outline(
+                        &mut canvas,
+                        (*position.x(), *position.y()),
+                        radius.unwrap() * scale,
+                        Color::RGB(0, 255, 87),
+                    ),
                 }
             }
 
