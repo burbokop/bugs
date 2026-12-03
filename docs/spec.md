@@ -1,8 +1,35 @@
+# General information
+
+## Portability
+- The repo is obligate to be compilable and runnable on all main desktop platforms (linux, windows, mac)
+- Additionally it should support mobile platforms (android, ios) and web. If not it should be specified here with list of feature blocking the support.
+### Features blocking the support of mobile/web platforms
+- blank
+
 # Features
 
 Legend:
 * ☐ - not yet done
 * ☑ - done
+
+### Restructure spec.md ☐
+- feature should be moved from spec.md to docs/features/[feature_name].md
+- issues.md content sould be moved to docs/enhansments/[enhancement_name].md
+
+### Linux/Windows support ☐
+- ci must cover linux and windows msvc
+- ci uses stable channel (except fuzz tests which can not be done otherwise)
+- application should have a way to authomatically fetch windows dependencies (like SDL libs)
+- application should be runnable on linux/windows and behave exactly the same.
+
+### Mac support ☐
+- ci should cover mac os
+
+### Android support ☐
+- ci sould cover android
+
+### Web support ☐
+- ci should cover web asm
 
 ### Resources ☑
 - Each bug has resources map (key: resource enum, value: non negative number) instead of energy value.
@@ -158,3 +185,14 @@ The nearest bug search has the same problem, and it grows with population densit
 - Both ideas above apply to bugs as well. Positions stored compactly per chunk help most here, because they avoid the pointer chasing entirely; the borrow check (which skips the searching bug itself) can then run only for the few bugs within vision range.
 - `ChunkedVec` is shared by food and bugs, so the change can serve both searches. Bugs move every step, so their positions array would be updated as part of the per step re-chunking (`ChunkedVec::shuffle`).
 - Measure with the `find_nearest_bug` benchmarks too.
+
+### Kinematic ☐
+
+The inspiration for this feature comes from several problems. First one is that, bugs and food items often ovelrap and you can not nither see nor select them. The second is that food items often are very small, and amount of them is very high, which affects performance. And finally, adding some physics would make the simulation feel more alive. This feature idea is to create some simple fast kinematic physycs engine that does not allow bugs and foods to occupy the same space and a mechanism to reducing amount of foods by joining small items into a bigger one.
+
+- there are different shapes of bugs determined by genes: capsule, pointy capsule, rectangle with smooth corners, prolonged hexagon with smooth corners, diamond with smooth corners.
+- there are decorations determined by genes. short evenly distributed hairs, long tentacles with rope physics, flagelum, no decoration.
+- all objects (bugs, food) in the environment have position, velocity and mass. And function to apply force. friction force is applied to each object with non zero velocity on each tick and is proportional to object velocity and size. bugs now apply force instead of changing position in order to move. rotation also works with acceleration.
+- collision works by calculating escape vector taking into account shapes of the interracting objects. Each object (bug, food) participating in collision, recieves acceleration in the direction of this vector. absolute value of acceleration is calculated taking into account mass. that way if bug bumps into another one or a food item, it should kick it and decelerate. objects with more mass are harder to move that way. collision box sould be slightly smaller than hit box for feeding / draining. Otherwise it becomes impossible. Visual border should be the same as hit box for feeding / draining. (hit box refers to specific shape of interracting objects, not a rectangle).
+- food items of same resource type that overlap or touch join into one with sum energy over time which should increase performance by reducing total number of them. thay have small attractive force to each other if close enough (lets say 1/10 of min or average of their sizes) to increase chance of merging.
+- the feature should be implemented with no performance penalties (if possible). preferable without using external libraries, but if there are some that offer significant performance compared to "self made" ones, thay are worth considering.
