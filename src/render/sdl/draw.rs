@@ -1,7 +1,7 @@
 use bugs_lib::{
     chunk::RawChunkIndex,
     color::Color,
-    environment::Environment,
+    environment::{Environment, BUG_CHUNK_SIZE, FOOD_CHUNK_SIZE},
     math::{map_into_range, Matrix, Point, Rect},
     utils::Float,
 };
@@ -299,10 +299,10 @@ pub(crate) fn draw_food_chunks<T>(
         let index: RawChunkIndex = index.into();
         let rect = transformation
             * &Rect::from((
-                index.x() as Float * 256.,
-                index.y() as Float * 256.,
-                256.,
-                256.,
+                index.x() as Float * FOOD_CHUNK_SIZE as Float,
+                index.y() as Float * FOOD_CHUNK_SIZE as Float,
+                FOOD_CHUNK_SIZE as Float,
+                FOOD_CHUNK_SIZE as Float,
             ));
         draw_chunk(
             canvas,
@@ -330,10 +330,10 @@ pub(crate) fn draw_bug_chunks<T>(
         let index: RawChunkIndex = index.into();
         let rect = transformation
             * &Rect::from((
-                index.x() as Float * 256.,
-                index.y() as Float * 256.,
-                256.,
-                256.,
+                index.x() as Float * BUG_CHUNK_SIZE as Float,
+                index.y() as Float * BUG_CHUNK_SIZE as Float,
+                BUG_CHUNK_SIZE as Float,
+                BUG_CHUNK_SIZE as Float,
             ));
         draw_chunk(
             canvas,
@@ -360,10 +360,10 @@ pub(crate) fn draw_food_chunks_simplified<T>(
         let index: RawChunkIndex = index.into();
         let rect = transformation
             * &Rect::from((
-                index.x() as Float * 256.,
-                index.y() as Float * 256.,
-                256.,
-                256.,
+                index.x() as Float * FOOD_CHUNK_SIZE as Float,
+                index.y() as Float * FOOD_CHUNK_SIZE as Float,
+                FOOD_CHUNK_SIZE as Float,
+                FOOD_CHUNK_SIZE as Float,
             ));
         draw_chunk_simplified(
             canvas,
@@ -389,10 +389,10 @@ pub(crate) fn draw_bug_chunks_simplified<T>(
         let index: RawChunkIndex = index.into();
         let rect = transformation
             * &Rect::from((
-                index.x() as Float * 256.,
-                index.y() as Float * 256.,
-                256.,
-                256.,
+                index.x() as Float * BUG_CHUNK_SIZE as Float,
+                index.y() as Float * BUG_CHUNK_SIZE as Float,
+                BUG_CHUNK_SIZE as Float,
+                BUG_CHUNK_SIZE as Float,
             ));
         draw_chunk_simplified(
             canvas,
@@ -426,10 +426,10 @@ pub(crate) fn draw_diet_chunks_simplified<T>(
         let index: RawChunkIndex = index.into();
         let rect = transformation
             * &Rect::from((
-                index.x() as Float * 256.,
-                index.y() as Float * 256.,
-                256.,
-                256.,
+                index.x() as Float * BUG_CHUNK_SIZE as Float,
+                index.y() as Float * BUG_CHUNK_SIZE as Float,
+                BUG_CHUNK_SIZE as Float,
+                BUG_CHUNK_SIZE as Float,
             ));
         // Summed diets give the average after normalization. Resources get cells in proportion
         // to their share, placed in ordered dither order, so each color is spread over the chunk
@@ -502,10 +502,10 @@ pub(crate) fn draw_crc_chunks_simplified<T>(
             let index: RawChunkIndex = index.into();
             let rect = transformation
                 * &Rect::from((
-                    index.x() as Float * 256.,
-                    index.y() as Float * 256.,
-                    256.,
-                    256.,
+                    index.x() as Float * BUG_CHUNK_SIZE as Float,
+                    index.y() as Float * BUG_CHUNK_SIZE as Float,
+                    BUG_CHUNK_SIZE as Float,
+                    BUG_CHUNK_SIZE as Float,
                 ));
 
             if ocupants.len() > 0 {

@@ -1,5 +1,8 @@
+mod physics_pass;
+
 use std::{
     cell::{Ref, RefCell, RefMut},
+    collections::BTreeSet,
     f64::consts::PI,
     ops::Deref,
     rc::Rc,
@@ -13,8 +16,10 @@ use crate::{
     food_source::{FoodSource, FoodSourceShape},
     genome,
     math::{noneg_float, Angle, DeltaAngle, NoNeg, Point, Rect},
+    physics,
     range::Range,
     resources::{recipe, Resource, ResourceMap},
+    shape::V2,
     species::{Correspondence, Member as _, Method, Speciation, SpeciesId, SpeciesTags},
     time_point::TimePoint,
     utils::Float,
@@ -31,8 +36,19 @@ pub struct Food {
     position: Point<Float>,
     resource: Resource,
     amount: NoNeg<Float>,
+    /// Cached [`food_radius`] of `amount`.
+    radius: NoNeg<Float>,
     /// Bug which expelled this food. It never sees or eats it.
     emitter: Option<usize>,
+    #[serde(default)]
+    velocity: V2,
+    /// Awake food moves and is checked for collisions with all food. Sleeping food is only
+    /// checked against moving objects.
+    #[serde(default)]
+    awake: bool,
+    /// Moved by a collision during the current step.
+    #[serde(skip)]
+    touched: bool,
 }
 
 /// Radius of a food item made of `amount` of resources.
@@ -62,7 +78,37 @@ impl Food {
     }
 
     pub fn radius(&self) -> NoNeg<Float> {
-        food_radius(self.amount)
+        self.radius
+    }
+
+    fn set_amount(&mut self, amount: NoNeg<Float>) {
+        self.amount = amount;
+        self.radius = food_radius(amount);
+    }
+
+    pub fn velocity(&self) -> V2 {
+        self.velocity
+    }
+
+    pub fn is_awake(&self) -> bool {
+        self.awake
+    }
+
+    pub(crate) fn mass(&self) -> Float {
+        self.amount.unwrap().max(physics::MIN_MASS)
+    }
+
+    /// Radius of the collision circle, slightly smaller than the visual one.
+    pub(crate) fn collision_radius(&self) -> Float {
+        self.radius().unwrap() * physics::FOOD_COLLISION_SCALE
+    }
+
+    /// Glides for `dt` seconds, slowed down by drag.
+    pub(crate) fn integrate(&mut self, dt: Float) {
+        let k = physics::FOOD_DRAG_PER_RADIUS * self.radius().unwrap() / self.mass();
+        let (velocity, displacement) = physics::relax(self.velocity, V2::ZERO, k, dt);
+        self.velocity = velocity;
+        self.position = (V2::from(self.position) + displacement).into();
     }
 
     /// Removes up to `amount`. Returns how much was removed.
@@ -72,7 +118,7 @@ impl Food {
         } else {
             self.amount
         };
-        self.amount = self.amount.limited_sub(taken);
+        self.set_amount(self.amount.limited_sub(taken));
         taken
     }
 
@@ -87,7 +133,12 @@ impl Food {
             position: create_info.position,
             resource: create_info.resource,
             amount: create_info.amount,
+            radius: food_radius(create_info.amount),
             emitter: create_info.emitter,
+            velocity: V2::ZERO,
+            // new food is checked for overlaps with its neighbours once
+            awake: true,
+            touched: false,
         }
     }
 
@@ -109,6 +160,10 @@ impl Food {
 impl Position for Food {
     fn position(&self) -> Point<Float> {
         self.position
+    }
+
+    fn extent(&self) -> Float {
+        self.radius.unwrap()
     }
 }
 
@@ -387,12 +442,9 @@ fn founder_metabolism() -> Vec<(usize, Float)> {
     ]
 }
 
-/// Vision checks of the nearest searches, ordered by cost and precomputed once per search.
+/// Vision arc check of the nearest searches, precomputed once per search.
 struct VisionTest {
     position: Point<Float>,
-    /// Squared range with a tiny tolerance: this is only a cheap pre-check, so it must never
-    /// reject what the exact distance check of the search (`dst < range`) accepts.
-    max_distance_sqr: Float,
     full_circle: bool,
     arc: Range<Angle<Float>>,
 }
@@ -400,25 +452,17 @@ struct VisionTest {
 impl VisionTest {
     fn new(
         position: Point<Float>,
-        range: NoNeg<Float>,
         vision_rotation: Angle<Float>,
         vision_half_arc: DeltaAngle<NoNeg<Float>>,
     ) -> Self {
         Self {
             position,
-            max_distance_sqr: range.unwrap() * range.unwrap() * (1. + 1e-9),
             full_circle: vision_half_arc == DeltaAngle::from_radians(noneg_float(PI)),
             arc: Range {
                 start: vision_rotation - vision_half_arc.unwrap(),
                 end: vision_rotation + vision_half_arc.unwrap(),
             },
         }
-    }
-
-    /// Cheap rejection of what is clearly out of range (no square root).
-    #[inline]
-    fn maybe_in_range(&self, other: Point<Float>) -> bool {
-        (other - self.position).len_sqr() <= self.max_distance_sqr
     }
 
     /// Whether the direction to `other` is within the vision arc (needs an `atan2`).
@@ -455,8 +499,13 @@ pub(crate) enum EnvironmentRequest {
     PlaceFood(FoodCreateInfo),
 }
 
-type FoodChunkedVec = ChunkedVec<Food, 256, 256>;
-type BugsChunkedVec<T> = ChunkedVec<Rc<RefCell<Bug<T>>>, 256, 256>;
+/// Side of a food chunk. Small, because collisions query food around every moving object.
+pub const FOOD_CHUNK_SIZE: usize = 64;
+/// Side of a bug chunk.
+pub const BUG_CHUNK_SIZE: usize = 256;
+
+type FoodChunkedVec = ChunkedVec<Food, FOOD_CHUNK_SIZE, FOOD_CHUNK_SIZE>;
+type BugsChunkedVec<T> = ChunkedVec<Rc<RefCell<Bug<T>>>, BUG_CHUNK_SIZE, BUG_CHUNK_SIZE>;
 
 #[derive(Serialize)]
 pub struct Environment<T> {
@@ -472,6 +521,9 @@ pub struct Environment<T> {
     /// Requests of the current step, kept between steps to reuse its allocation.
     #[serde(skip)]
     request_buffer: Vec<EnvironmentRequest>,
+    /// Chunks which may contain awake food.
+    #[serde(skip)]
+    awake_food_chunks: BTreeSet<RawChunkIndex>,
 }
 
 impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
@@ -511,7 +563,7 @@ impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
             }
         }
 
-        Ok(Self {
+        let mut result = Self {
             food: val.food,
             food_sources: val.food_sources,
             bugs: val.bugs,
@@ -522,7 +574,10 @@ impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
             next_bug_id: val.next_bug_id,
             iteration: val.iteration,
             request_buffer: Default::default(),
-        })
+            awake_food_chunks: Default::default(),
+        };
+        result.refresh_food_index();
+        Ok(result)
     }
 }
 
@@ -558,7 +613,9 @@ impl<T> Environment<T> {
             next_bug_id: 0,
             iteration: 0,
             request_buffer: Default::default(),
+            awake_food_chunks: Default::default(),
         };
+        result.refresh_food_index();
 
         for create_info in bugs {
             let bug = Bug::give_birth_to_founder(
@@ -616,7 +673,9 @@ impl<T> Environment<T> {
             next_food_id,
             iteration: 0,
             request_buffer: Default::default(),
+            awake_food_chunks: Default::default(),
         };
+        result.refresh_food_index();
 
         let founder = Bug::give_birth_to_founder(
             &mut result.next_bug_id,
@@ -674,7 +733,6 @@ impl<T> Environment<T> {
                 requesters.push((Requester::FoodSource(food_source.clone()), buffer.len()));
             }
         }
-
         for b in self.bugs.iter() {
             b.as_ref().borrow_mut().proceed(&self, dt, rng, &mut buffer);
             requesters.push((Requester::Bug(b.clone()), buffer.len()));
@@ -698,7 +756,7 @@ impl<T> Environment<T> {
                         assert!(chunk_found);
                         self.speciation.register_death(species, &self.now);
                         for food in FoodCreateInfo::split(position, &remains, None, rotation) {
-                            self.food.push(food.create(&mut self.next_food_id));
+                            self.place_food(food);
                         }
                     }
                     EnvironmentRequest::GiveBirth {
@@ -760,16 +818,15 @@ impl<T> Environment<T> {
                             });
                         }
                     }
-                    EnvironmentRequest::PlaceFood(food_create_info) => self
-                        .food
-                        .push(food_create_info.create(&mut self.next_food_id)),
+                    EnvironmentRequest::PlaceFood(food_create_info) => {
+                        self.place_food(food_create_info)
+                    }
                 }
             }
         }
 
         drop(all_requests);
         self.request_buffer = buffer;
-
         self.proceed_physics(dt.as_secs_f64());
 
         if self.speciation.recluster_due(&self.now) {
@@ -778,14 +835,6 @@ impl<T> Environment<T> {
         }
 
         self.iteration += 1;
-    }
-
-    /// Moves every object for `dt` seconds.
-    fn proceed_physics(&mut self, dt: Float) {
-        for bug in self.bugs.iter() {
-            bug.borrow_mut().integrate(dt);
-        }
-        self.bugs.shuffle();
     }
 
     pub fn find_bug_by_id<'a>(&'a self, id: usize) -> Option<Ref<'a, Bug<T>>> {
@@ -826,13 +875,14 @@ impl<T> Environment<T> {
         vision_half_arc: DeltaAngle<NoNeg<Float>>,
         filter: impl Fn(&Food) -> bool,
     ) -> Option<(&Food, NoNeg<Float>)> {
-        let vision = VisionTest::new(position, range, vision_rotation, vision_half_arc);
-        // cheapest tests first: distance, then the filter, then the arc
-        self.food.find_nearest_filter_map(position, range, |food| {
-            let food_position = food.position();
-            (vision.maybe_in_range(food_position) && filter(food) && vision.in_arc(food_position))
-                .then_some(food)
-        })
+        let vision = VisionTest::new(position, vision_rotation, vision_half_arc);
+        // the distance is checked by the search first, then the filter, then the arc
+        self.food.find_nearest_filter_map(
+            position,
+            range,
+            |food| Some(food.position()),
+            |food| (filter(food) && vision.in_arc(food.position())).then_some(food),
+        )
     }
 
     pub(crate) fn find_nearest_bug_in_vision_arc<'a>(
@@ -842,14 +892,18 @@ impl<T> Environment<T> {
         vision_rotation: Angle<Float>,
         vision_half_arc: DeltaAngle<NoNeg<Float>>,
     ) -> Option<(Ref<'a, Bug<T>>, NoNeg<Float>)> {
-        let vision = VisionTest::new(position, range, vision_rotation, vision_half_arc);
-        self.bugs.find_nearest_filter_map(position, range, |x| {
-            // `try_borrow` first: it skips the bug that is searching (mutably borrowed)
-            x.try_borrow().ok().filter(|other| {
-                let other_position = other.position();
-                vision.maybe_in_range(other_position) && vision.in_arc(other_position)
-            })
-        })
+        let vision = VisionTest::new(position, vision_rotation, vision_half_arc);
+        self.bugs.find_nearest_filter_map(
+            position,
+            range,
+            // `try_borrow` skips the bug that is searching (mutably borrowed)
+            |x| x.try_borrow().ok().map(|other| other.position()),
+            |x| {
+                x.try_borrow()
+                    .ok()
+                    .filter(|other| vision.in_arc(other.position()))
+            },
+        )
     }
 
     pub fn food_sources<'a>(&'a self) -> impl Iterator<Item = Ref<'a, FoodSource<T>>> {
@@ -878,10 +932,28 @@ impl<T> Environment<T> {
     }
 
     pub fn add_food<R: RngCore>(&mut self, center: Point<Float>, rng: &mut R) {
-        self.food.push(
-            FoodCreateInfo::hydrocarbon(center, NoNeg::wrap(rng.random_range((0.)..8.)).unwrap())
-                .create(&mut self.next_food_id),
-        );
+        self.place_food(FoodCreateInfo::hydrocarbon(
+            center,
+            NoNeg::wrap(rng.random_range((0.)..8.)).unwrap(),
+        ));
+    }
+
+    /// Adds a food item. It starts awake, so overlaps with its neighbours are resolved.
+    fn place_food(&mut self, create_info: FoodCreateInfo) {
+        let food = create_info.create(&mut self.next_food_id);
+        let key = self.food.push(food);
+        self.awake_food_chunks.insert(key);
+    }
+
+    /// Recomputes the awake chunks and the food extents from scratch.
+    fn refresh_food_index(&mut self) {
+        self.awake_food_chunks.clear();
+        for (key, items) in self.food.chunks() {
+            if items.iter().any(|f| f.awake) {
+                self.awake_food_chunks.insert(key);
+            }
+        }
+        self.food.refresh_extents();
     }
 
     pub fn add_bug<R: RngCore>(&mut self, center: Point<Float>, rng: &mut R)
@@ -1111,6 +1183,85 @@ mod tests {
                 assert_eq!(species.is_extinct(), living == 0);
             }
         }
+    }
+
+    /// Signed distance between the collision shapes of two bugs.
+    fn collision_distance(a: &Bug<StaticTimePoint>, b: &Bug<StaticTimePoint>) -> Float {
+        let (sa, sb) = (a.hit_shape(), b.hit_shape());
+        crate::shape::separation(&sa, &sb, V2::new(1., 0.)).distance(
+            sa.radius - a.collision_margin(),
+            sb.radius - b.collision_margin(),
+        )
+    }
+
+    #[test]
+    fn collisions_push_overlapping_bugs_apart() {
+        let bug = |x: Float| BugCreateInfo {
+            chromosome: founder_chromosome(&[]),
+            position: (x, 0.).into(),
+            rotation: Angle::from_radians(0.),
+        };
+        // twins born at the very same spot must separate too
+        let mut env = Environment::new(
+            StaticTimePoint::default(),
+            vec![],
+            vec![],
+            vec![bug(0.), bug(3.), bug(3.)],
+        );
+        let mut rng = Pcg64::seed_from_u64(0);
+        for _ in 0..60 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        let bugs: Vec<_> = env.bugs().collect();
+        for i in 0..bugs.len() {
+            for j in i + 1..bugs.len() {
+                let d = collision_distance(&bugs[i], &bugs[j]);
+                assert!(d > -0.1, "bugs {i} and {j} still overlap by {}", -d);
+            }
+        }
+    }
+
+    #[test]
+    fn bug_pushes_food_out_of_its_body() {
+        let mut env = Environment::new(
+            StaticTimePoint::default(),
+            vec![FoodCreateInfo {
+                position: (4., 1.).into(),
+                resource: Resource::Ammonia,
+                amount: noneg_float(1.),
+                emitter: None,
+            }],
+            vec![],
+            vec![BugCreateInfo {
+                chromosome: founder_chromosome(&[]),
+                position: (0., 0.).into(),
+                rotation: Angle::from_radians(0.),
+            }],
+        );
+        let mut rng = Pcg64::seed_from_u64(0);
+        for _ in 0..30 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        let bug = env.find_bug_by_id(0).unwrap();
+        let food = env.food().next().unwrap();
+        let s = crate::shape::point_separation(
+            &bug.hit_shape(),
+            food.position().into(),
+            V2::new(1., 0.),
+        );
+        let d = s.distance(
+            bug.hit_shape().radius - bug.collision_margin(),
+            food.collision_radius(),
+        );
+        assert!(d > -0.1, "food is still inside the bug by {}", -d);
+        // light food is pushed, the heavy bug barely moves
+        assert!((V2::from(bug.position())).len() < 1.);
+        // it stops eventually
+        drop(bug);
+        for _ in 0..300 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        assert!(env.food().all(|f| !f.is_awake()));
     }
 
     #[test]

@@ -1,529 +1,71 @@
+//! Items bucketed into square chunks by position, for spatial queries.
+//!
+//! Only chunks that ever got an item are stored (in a hash map), so the world can be huge and
+//! sparse. Iteration goes through chunks in sorted order, which keeps simulations deterministic
+//! regardless of the history of the map (e.g. after loading a save).
+
 use crate::{
     math::{NoNeg, Point, Rect},
     utils::Float,
 };
-use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, marker::PhantomData, ops::Deref, usize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::{
+    collections::HashMap,
+    hash::{BuildHasherDefault, Hasher},
+};
 
-#[derive(Serialize, Deserialize)]
+pub(crate) trait Position {
+    fn position(&self) -> Point<Float>;
+
+    /// How far the item reaches from its position (e.g. a radius). Chunks keep the largest
+    /// extent of their items, so area queries find items whose centers lie outside the area.
+    fn extent(&self) -> Float {
+        0.
+    }
+}
+
 pub(crate) struct Chunk<T> {
     items: Vec<T>,
+    /// Upper bound of the extent of the items.
+    extent: Float,
 }
 
 impl<T> Default for Chunk<T> {
     fn default() -> Self {
         Self {
-            items: Default::default(),
+            items: Vec::new(),
+            extent: 0.,
         }
     }
 }
 
 impl<T> Chunk<T> {
-    fn index_of_impl<P>(&self, predicate: &mut P) -> Option<usize>
-    where
-        P: FnMut(&T) -> bool,
-    {
-        for i in 0..self.items.len() {
-            if predicate(&self.items[i]) {
-                return Some(i);
-            }
-        }
-        None
-    }
-
-    pub(crate) fn index_of<P>(&self, mut predicate: P) -> Option<usize>
-    where
-        P: FnMut(&T) -> bool,
-    {
-        self.index_of_impl(&mut predicate)
-    }
-}
-
-pub(crate) trait Position {
-    fn position(&self) -> Point<Float>;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ChunkType {
-    FromTopLeft,
-    FromTopRight,
-    FromBottomLeft,
-    FromBottomRight,
-}
-
-fn get_or_insert_mut<T, F>(v: &mut Vec<T>, i: usize, initialize: F) -> &mut T
-where
-    F: FnMut() -> T,
-{
-    if i >= v.len() {
-        v.resize_with(i + 1, initialize);
-    }
-    &mut v[i]
-}
-
-fn remove_from_end_until<T, F>(v: &mut Vec<T>, mut pred: F)
-where
-    F: FnMut(&T) -> bool,
-{
-    let mut x = v.len() as isize - 1;
-    while x >= 0 {
-        if !pred(&v[x as usize]) {
-            v.remove(x as usize);
-            x -= 1
-        } else {
-            break;
-        }
-    }
-}
-
-impl ChunkType {
-    fn part<T, const W: usize, const H: usize>(
-        self,
-        v: &ChunkedVec<T, W, H>,
-    ) -> &Vec<Vec<Chunk<T>>> {
-        match self {
-            ChunkType::FromTopLeft => &v.from_top_left,
-            ChunkType::FromTopRight => &v.from_top_right,
-            ChunkType::FromBottomLeft => &v.from_bottom_left,
-            ChunkType::FromBottomRight => &v.from_bottom_right,
-        }
-    }
-
-    fn part_mut<T, const W: usize, const H: usize>(
-        self,
-        v: &mut ChunkedVec<T, W, H>,
-    ) -> &mut Vec<Vec<Chunk<T>>> {
-        match self {
-            ChunkType::FromTopLeft => &mut v.from_top_left,
-            ChunkType::FromTopRight => &mut v.from_top_right,
-            ChunkType::FromBottomLeft => &mut v.from_bottom_left,
-            ChunkType::FromBottomRight => &mut v.from_bottom_right,
-        }
-    }
-
-    fn from_usize(i: usize) -> Self {
-        match i {
-            0 => ChunkType::FromTopLeft,
-            1 => ChunkType::FromTopRight,
-            2 => ChunkType::FromBottomLeft,
-            3 => ChunkType::FromBottomRight,
-            _ => panic!("Oops!"),
-        }
-    }
-
     #[inline]
-    pub fn values() -> [Self; 4] {
-        [
-            Self::FromTopLeft,
-            Self::FromTopRight,
-            Self::FromBottomLeft,
-            Self::FromBottomRight,
-        ]
-    }
-
-    #[inline(always)]
-    fn next(self) -> Self {
-        match self {
-            Self::FromTopLeft => Self::FromTopRight,
-            Self::FromTopRight => Self::FromBottomLeft,
-            Self::FromBottomLeft => Self::FromBottomRight,
-            Self::FromBottomRight => Self::FromTopLeft,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct ChunkedVec<T, const W: usize, const H: usize> {
-    from_top_left: Vec<Vec<Chunk<T>>>,
-    from_top_right: Vec<Vec<Chunk<T>>>,
-    from_bottom_left: Vec<Vec<Chunk<T>>>,
-    from_bottom_right: Vec<Vec<Chunk<T>>>,
-    len: usize,
-}
-
-impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
-    pub(crate) fn chunks<'a>(&'a self) -> impl Iterator<Item = (ChunkIndex, &[T])> + 'a {
-        ChunkType::values()
-            .into_iter()
-            .map(|tp| {
-                tp.part(self)
-                    .iter()
-                    .enumerate()
-                    .map(move |(y, rows)| {
-                        rows.iter()
-                            .enumerate()
-                            .map(move |(x, chunk)| (ChunkIndex { tp, x, y }, chunk.items.deref()))
-                    })
-                    .flatten()
-            })
-            .flatten()
-    }
-
-    pub(crate) fn chunks_in_area<'a>(
-        &'a self,
-        rect: Rect<Float>,
-    ) -> impl Iterator<Item = (ChunkIndex, &[T])> + 'a {
-        let left_top: ChunkIndex = RawChunkIndex::from_position::<W, H>(rect.left_top()).into();
-        let left_bottom: ChunkIndex =
-            RawChunkIndex::from_position::<W, H>(rect.left_bottom()).into();
-        let right_bottom: ChunkIndex =
-            RawChunkIndex::from_position::<W, H>(rect.right_bottom()).into();
-        let right_top: ChunkIndex = RawChunkIndex::from_position::<W, H>(rect.right_top()).into();
-
-        let mut m: BTreeMap<ChunkType, Vec<ChunkIndex>> = Default::default();
-        for i in [left_top, left_bottom, right_bottom, right_top] {
-            m.entry(i.tp).or_insert(vec![]).push(i);
-        }
-
-        m.into_iter()
-            .map(|(tp, v)| {
-                let rect = if v.len() == 1 {
-                    Rect::from_lrtb_unchecked(0, v[0].x, 0, v[0].y)
-                } else if v.len() == 2 {
-                    if v[0].x == v[1].x {
-                        Rect::from_lrtb(0, v[0].x, v[0].y, v[1].y)
-                    } else if v[0].y == v[1].y {
-                        Rect::from_lrtb(v[0].x, v[1].x, 0, v[0].y)
-                    } else {
-                        panic!("Oops!")
-                    }
-                } else if v.len() == 4 {
-                    Rect::aabb_from_points(v.into_iter().map(|v| v.point())).unwrap()
-                } else {
-                    panic!("Oops!")
-                };
-
-                (tp, rect)
-            })
-            .map(|(tp, rect)| {
-                let p = tp.part(self);
-                (rect.top().min(p.len())..(rect.bottom() + 1).min(p.len()))
-                    .map(move |y| {
-                        let p = &p[y];
-                        (rect.left().min(p.len())..(rect.right() + 1).min(p.len())).map(move |x| {
-                            let chunk = &p[x];
-                            (ChunkIndex { tp, x, y }, chunk.items.deref())
-                        })
-                    })
-                    .flatten()
-            })
-            .flatten()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(crate) fn retain<F>(&mut self, mut f: F)
-    where
-        F: FnMut(&T) -> bool,
-    {
-        self.retain_mut(|elem| f(elem));
-    }
-
-    pub(crate) fn retain_mut<F>(&mut self, mut f: F)
-    where
-        F: FnMut(&mut T) -> bool,
-    {
-        for tp in ChunkType::values() {
-            let rows = tp.clone().part_mut(self);
-            for y in 0..rows.len() {
-                let cols = &mut rows[y];
-                for x in 0..cols.len() {
-                    let items = &mut cols[x].items;
-                    for i in 0..items.len() {
-                        if !f(&mut items[i]) {
-                            items.remove(i);
-                            self.len -= 1;
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// return true if any removed
-    pub(crate) fn retain_by_position<F>(&mut self, position: Point<Float>, mut f: F) -> bool
-    where
-        F: FnMut(&T) -> bool,
-    {
-        self.retain_by_position_mut(position, |elem| f(elem))
-    }
-
-    /// return true if any removed
-    pub(crate) fn retain_by_position_mut<F>(&mut self, position: Point<Float>, mut f: F) -> bool
-    where
-        F: FnMut(&mut T) -> bool,
-    {
-        if let Some(chunk) =
-            self.get_chunk_mut(RawChunkIndex::from_position::<W, H>(position).into())
-        {
-            for i in 0..chunk.items.len() {
-                if !f(&mut chunk.items[i]) {
-                    chunk.items.remove(i);
-                    self.len -= 1;
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    pub(crate) fn push(&mut self, v: T)
+    fn add(&mut self, item: T)
     where
         T: Position,
     {
-        self.get_or_insert_mut(RawChunkIndex::from_position::<W, H>(v.position()).into())
-            .items
-            .push(v);
-        self.len += 1;
-    }
-
-    pub(crate) fn index_of<P>(&self, mut predicate: P) -> Option<Index>
-    where
-        P: FnMut(&T) -> bool,
-    {
-        for tp in ChunkType::values() {
-            let rows = tp.clone().part(self);
-            for y in 0..rows.len() {
-                let cols = &rows[y];
-                for x in 0..cols.len() {
-                    let items = &rows[y][x].items;
-                    for i in 0..items.len() {
-                        if predicate(&items[i]) {
-                            return Some(Index {
-                                chunk_index: ChunkIndex {
-                                    tp: tp.clone(),
-                                    x,
-                                    y,
-                                },
-                                item_index: i,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// gives index of element which satisfy predicate. but search area is limited to certain range
-    pub(crate) fn index_of_in_range<P>(
-        &self,
-        mut predicate: P,
-        position: Point<Float>,
-        range: NoNeg<Float>,
-    ) -> Option<Index>
-    where
-        P: FnMut(&T) -> bool,
-    {
-        Self::circular_traverse_iter(position, range).find_map(|chunk_index| {
-            self.get_chunk(chunk_index.clone()).and_then(|chunk| {
-                chunk.index_of_impl(&mut predicate).map(|item_index| Index {
-                    chunk_index,
-                    item_index,
-                })
-            })
-        })
-    }
-
-    pub(crate) fn remove(&mut self, index: Index) -> T {
-        self.len -= 1;
-        self[index.chunk_index].items.remove(index.item_index)
-    }
-
-    pub(crate) fn circular_traverse_iter(
-        position: Point<Float>,
-        range: NoNeg<Float>,
-    ) -> CircularTraverseIterator<T, W, H> {
-        CircularTraverseIterator::new(position, range)
-    }
-
-    fn get_chunk(&self, i: ChunkIndex) -> Option<&Chunk<T>> {
-        let part = i.tp.part(self);
-        if i.y < part.len() {
-            let inner_part = &part[i.y];
-            if i.x < inner_part.len() {
-                Some(&inner_part[i.x])
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-
-    fn get_chunk_mut(&mut self, i: ChunkIndex) -> Option<&mut Chunk<T>> {
-        let part = i.tp.part_mut(self);
-        if i.y < part.len() {
-            let inner_part = &mut part[i.y];
-            if i.x < inner_part.len() {
-                Some(&mut inner_part[i.x])
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn find_nearest(
-        &self,
-        position: Point<Float>,
-        range: NoNeg<Float>,
-    ) -> Option<(&T, NoNeg<Float>)>
-    where
-        T: Position,
-    {
-        Self::circular_traverse_iter(position, range).find_map(
-            |chunk_index| -> Option<(&T, NoNeg<Float>)> {
-                self.get_chunk(chunk_index).and_then(|chunk| {
-                    chunk
-                        .items
-                        .iter()
-                        .filter_map(|other| {
-                            let dst = NoNeg::wrap((position - other.position()).len()).unwrap();
-                            if dst < range {
-                                Some((other, dst))
-                            } else {
-                                None
-                            }
-                        })
-                        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-                })
-            },
-        )
-    }
-
-    pub(crate) fn find_nearest_filter_map<'a, B, F>(
-        &'a self,
-        position: Point<Float>,
-        range: NoNeg<Float>,
-        f: F,
-    ) -> Option<(B, NoNeg<Float>)>
-    where
-        B: Position,
-        F: FnMut(&'a T) -> Option<B> + Clone,
-    {
-        Self::circular_traverse_iter(position, range).find_map(
-            |chunk_index| -> Option<(B, NoNeg<Float>)> {
-                self.get_chunk(chunk_index).and_then(|chunk| {
-                    chunk
-                        .items
-                        .iter()
-                        .filter_map(f.clone())
-                        .filter_map(|other| {
-                            let dst = NoNeg::wrap((position - other.position()).len()).unwrap();
-                            if dst < range {
-                                Some((other, dst))
-                            } else {
-                                None
-                            }
-                        })
-                        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-                })
-            },
-        )
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
-        self.from_top_left
-            .iter()
-            .chain(self.from_top_right.iter())
-            .chain(self.from_bottom_left.iter())
-            .chain(self.from_bottom_right.iter())
-            .flatten()
-            .map(|c| &c.items)
-            .flatten()
-    }
-
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.from_top_left
-            .iter_mut()
-            .chain(self.from_top_right.iter_mut())
-            .chain(self.from_bottom_left.iter_mut())
-            .chain(self.from_bottom_right.iter_mut())
-            .flatten()
-            .map(|c| &mut c.items)
-            .flatten()
-    }
-
-    fn get_or_insert_mut(&mut self, i: ChunkIndex) -> &mut Chunk<T> {
-        let part = i.tp.part_mut(self);
-        let inner_part = get_or_insert_mut(part, i.y, || Default::default());
-        get_or_insert_mut(inner_part, i.x, || Default::default())
-    }
-
-    /// Move all items to chunks corresponding to their position
-    pub(crate) fn shuffle(&mut self)
-    where
-        T: Position,
-    {
-        let mut recipes: Vec<(T, ChunkIndex)> = Default::default();
-        for tp in ChunkType::values() {
-            let rows = tp.clone().part_mut(self);
-            for y in 0..rows.len() {
-                let cols = &mut rows[y];
-                for x in 0..cols.len() {
-                    let items = &mut rows[y][x].items;
-                    let chunk_index = ChunkIndex {
-                        tp: tp.clone(),
-                        x,
-                        y,
-                    };
-
-                    let mut i = 0;
-                    while i < items.len() {
-                        let new_chunk_index: ChunkIndex =
-                            RawChunkIndex::from_position::<W, H>(items[i].position()).into();
-                        if chunk_index != new_chunk_index {
-                            recipes.push((items.remove(i), new_chunk_index));
-                        } else {
-                            i += 1
-                        }
-                    }
-                }
-            }
-        }
-
-        for (what, to_where) in recipes {
-            self.get_or_insert_mut(to_where).items.push(what);
-        }
-    }
-
-    pub(crate) fn collect_unused_chunks(&mut self) {
-        for tp in ChunkType::values() {
-            let rows = tp.clone().part_mut(self);
-            for y in (0..rows.len()).rev() {
-                let cols = &mut rows[y];
-                remove_from_end_until(cols, |c| c.items.len() > 0);
-            }
-            remove_from_end_until(rows, |x| x.len() > 0);
-        }
+        self.extent = self.extent.max(item.extent());
+        self.items.push(item);
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChunkIndex {
-    pub tp: ChunkType,
-    pub x: usize,
-    pub y: usize,
-}
-
-impl ChunkIndex {
-    pub fn point(&self) -> Point<usize> {
-        (self.x, self.y).into()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// Coordinates of a chunk: the chunk `(x, y)` covers `x * W..(x + 1) * W` and
+/// `y * H..(y + 1) * H`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RawChunkIndex {
-    x: isize,
     y: isize,
+    x: isize,
 }
+
+/// Kept as a separate name for the public API.
+pub type ChunkIndex = RawChunkIndex;
 
 impl RawChunkIndex {
+    pub fn new(x: isize, y: isize) -> Self {
+        Self { x, y }
+    }
+
     pub fn x(&self) -> isize {
         self.x
     }
@@ -534,214 +76,612 @@ impl RawChunkIndex {
 
     fn from_position<const W: usize, const H: usize>(position: Point<Float>) -> Self {
         Self {
-            x: (position.x().round() / W as Float).floor() as isize,
-            y: (position.y().round() / H as Float).floor() as isize,
+            x: (position.x() / W as Float).floor() as isize,
+            y: (position.y() / H as Float).floor() as isize,
         }
+    }
+
+    /// Distance from `p` to the closest point of this chunk (0 if `p` is inside).
+    fn distance_sqr<const W: usize, const H: usize>(&self, p: Point<Float>) -> Float {
+        let (x0, y0) = (self.x as Float * W as Float, self.y as Float * H as Float);
+        let dx = (x0 - p.x()).max(p.x() - (x0 + W as Float)).max(0.);
+        let dy = (y0 - p.y()).max(p.y() - (y0 + H as Float)).max(0.);
+        dx * dx + dy * dy
     }
 }
 
-impl From<RawChunkIndex> for ChunkIndex {
-    fn from(value: RawChunkIndex) -> Self {
-        if value.y >= 0 {
-            if value.x >= 0 {
-                Self {
-                    tp: ChunkType::FromTopLeft,
-                    x: value.x as usize,
-                    y: value.y as usize,
+/// FxHash: a fast non cryptographic hash with no random state.
+#[derive(Default)]
+pub(crate) struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline]
+    fn write_isize(&mut self, i: isize) {
+        self.write_u64(i as u64);
+    }
+}
+
+type FxBuildHasher = BuildHasherDefault<FxHasher>;
+
+/// Position of an item: its chunk and its index in that chunk. Valid until the chunk changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Index {
+    pub(crate) chunk_index: RawChunkIndex,
+    pub(crate) item_index: usize,
+}
+
+pub(crate) struct ChunkedVec<T, const W: usize, const H: usize> {
+    chunks: HashMap<RawChunkIndex, Chunk<T>, FxBuildHasher>,
+    len: usize,
+    /// Upper bound of the extent of all items.
+    max_extent: Float,
+}
+
+impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
+    /// Keys of all chunks in sorted order.
+    fn sorted_keys(&self) -> Vec<RawChunkIndex> {
+        let mut keys: Vec<_> = self.chunks.keys().copied().collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    pub(crate) fn chunks<'a>(&'a self) -> impl Iterator<Item = (ChunkIndex, &'a [T])> + 'a {
+        self.sorted_keys()
+            .into_iter()
+            .map(move |k| (k, self.chunks[&k].items.as_slice()))
+    }
+
+    /// Chunks (including empty ones) overlapping `rect`, in sorted order.
+    pub(crate) fn chunks_in_area<'a>(
+        &'a self,
+        rect: Rect<Float>,
+    ) -> impl Iterator<Item = (ChunkIndex, &'a [T])> + 'a {
+        let (min, max) = Self::key_range(
+            (rect.left(), rect.top()).into(),
+            (rect.right(), rect.bottom()).into(),
+        );
+        let result: Vec<_> = self
+            .keys_in_range(min, max)
+            .into_iter()
+            .filter_map(|k| self.chunks.get(&k).map(|c| (k, c.items.as_slice())))
+            .collect();
+        result.into_iter()
+    }
+
+    /// Range of chunk keys (inclusive) covering the rectangle from `min` to `max`.
+    fn key_range(min: Point<Float>, max: Point<Float>) -> (RawChunkIndex, RawChunkIndex) {
+        let a = RawChunkIndex::from_position::<W, H>(min);
+        let b = RawChunkIndex::from_position::<W, H>(max);
+        (
+            RawChunkIndex::new(a.x.min(b.x), a.y.min(b.y)),
+            RawChunkIndex::new(a.x.max(b.x), a.y.max(b.y)),
+        )
+    }
+
+    /// Keys of existing chunks within the inclusive range, in sorted order. Walks either the
+    /// range or the stored chunks, whichever is smaller.
+    fn keys_in_range(&self, min: RawChunkIndex, max: RawChunkIndex) -> Vec<RawChunkIndex> {
+        let w = (max.x - min.x + 1) as usize;
+        let h = (max.y - min.y + 1) as usize;
+        if w.saturating_mul(h) <= self.chunks.len() * 2 {
+            let mut result = Vec::new();
+            for y in min.y..=max.y {
+                for x in min.x..=max.x {
+                    let k = RawChunkIndex::new(x, y);
+                    if self.chunks.contains_key(&k) {
+                        result.push(k);
+                    }
                 }
-            } else {
-                Self {
-                    tp: ChunkType::FromTopRight,
-                    x: (-1 - value.x) as usize,
-                    y: value.y as usize,
+            }
+            result
+        } else {
+            let mut result: Vec<_> = self
+                .chunks
+                .keys()
+                .filter(|k| k.x >= min.x && k.x <= max.x && k.y >= min.y && k.y <= max.y)
+                .copied()
+                .collect();
+            result.sort_unstable();
+            result
+        }
+    }
+
+    /// Calls `f` for every item which may reach into the rectangle from `min` to `max` (its
+    /// chunk, extended by the extent of its items, overlaps the rectangle).
+    #[inline]
+    pub(crate) fn for_each_in_rect<F>(&self, min: Point<Float>, max: Point<Float>, mut f: F)
+    where
+        F: FnMut(Index, &T),
+    {
+        let e = self.max_extent;
+        let (min_x, min_y, max_x, max_y) = (*min.x(), *min.y(), *max.x(), *max.y());
+        let (a, b) = Self::key_range((min_x - e, min_y - e).into(), (max_x + e, max_y + e).into());
+        for y in a.y..=b.y {
+            let (y0, y1) = (y as Float * H as Float, (y + 1) as Float * H as Float);
+            for x in a.x..=b.x {
+                let k = RawChunkIndex::new(x, y);
+                if let Some(chunk) = self.chunks.get(&k) {
+                    let (x0, x1) = (x as Float * W as Float, (x + 1) as Float * W as Float);
+                    let ce = chunk.extent;
+                    if x0 - ce > max_x || x1 + ce < min_x || y0 - ce > max_y || y1 + ce < min_y {
+                        continue;
+                    }
+                    for (i, item) in chunk.items.iter().enumerate() {
+                        f(
+                            Index {
+                                chunk_index: k,
+                                item_index: i,
+                            },
+                            item,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn chunk(&self, key: RawChunkIndex) -> Option<&[T]> {
+        self.chunks.get(&key).map(|c| c.items.as_slice())
+    }
+
+    /// Items of chunk `key`. If an item's extent grows, call [`Self::grow_extent`].
+    pub(crate) fn chunk_mut(&mut self, key: RawChunkIndex) -> Option<&mut [T]> {
+        self.chunks.get_mut(&key).map(|c| c.items.as_mut_slice())
+    }
+
+    /// Upper bound of the extent of all items.
+    pub(crate) fn max_extent(&self) -> Float {
+        self.max_extent
+    }
+
+    /// Must be called when an item of chunk `key` grows to `extent`.
+    pub(crate) fn grow_extent(&mut self, key: RawChunkIndex, extent: Float) {
+        if let Some(c) = self.chunks.get_mut(&key) {
+            c.extent = c.extent.max(extent);
+        }
+        self.max_extent = self.max_extent.max(extent);
+    }
+
+    /// Recomputes extents from scratch (they only grow otherwise).
+    pub(crate) fn refresh_extents(&mut self)
+    where
+        T: Position,
+    {
+        self.max_extent = 0.;
+        for c in self.chunks.values_mut() {
+            c.extent = c.items.iter().map(|i| i.extent()).fold(0., Float::max);
+            self.max_extent = self.max_extent.max(c.extent);
+        }
+    }
+
+    /// Removes the first item in the chunk of `position` for which `f` returns false.
+    /// Returns true if an item was removed.
+    pub(crate) fn retain_by_position<F>(&mut self, position: Point<Float>, mut f: F) -> bool
+    where
+        F: FnMut(&T) -> bool,
+    {
+        if let Some(c) = self
+            .chunks
+            .get_mut(&RawChunkIndex::from_position::<W, H>(position))
+        {
+            if let Some(i) = c.items.iter().position(|x| !f(x)) {
+                c.items.remove(i);
+                self.len -= 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Removes every item of chunk `key` for which `f` returns false.
+    pub(crate) fn retain_in_chunk<F>(&mut self, key: RawChunkIndex, f: F)
+    where
+        F: FnMut(&T) -> bool,
+    {
+        if let Some(c) = self.chunks.get_mut(&key) {
+            let before = c.items.len();
+            c.items.retain(f);
+            self.len -= before - c.items.len();
+        }
+    }
+
+    /// Adds `v` to the chunk of its position. Returns the chunk.
+    pub(crate) fn push(&mut self, v: T) -> RawChunkIndex
+    where
+        T: Position,
+    {
+        let key = RawChunkIndex::from_position::<W, H>(v.position());
+        self.max_extent = self.max_extent.max(v.extent());
+        self.chunks.entry(key).or_default().add(v);
+        self.len += 1;
+        key
+    }
+
+    /// Index of the first item satisfying `predicate` among chunks within `range` of `position`.
+    pub(crate) fn index_of_in_range<P>(
+        &self,
+        mut predicate: P,
+        position: Point<Float>,
+        range: NoNeg<Float>,
+    ) -> Option<Index>
+    where
+        P: FnMut(&T) -> bool,
+    {
+        let r = range.unwrap();
+        let (min, max) = Self::key_range(
+            (position.x() - r, position.y() - r).into(),
+            (position.x() + r, position.y() + r).into(),
+        );
+        self.keys_in_range(min, max).into_iter().find_map(|k| {
+            self.chunks[&k]
+                .items
+                .iter()
+                .position(&mut predicate)
+                .map(|item_index| Index {
+                    chunk_index: k,
+                    item_index,
+                })
+        })
+    }
+
+    pub(crate) fn remove(&mut self, index: Index) -> T {
+        self.len -= 1;
+        self.chunks
+            .get_mut(&index.chunk_index)
+            .unwrap()
+            .items
+            .remove(index.item_index)
+    }
+
+    /// Chunks intersecting the circle, ring by ring outwards from the chunk of `position`.
+    pub(crate) fn circular_traverse_iter(
+        position: Point<Float>,
+        range: NoNeg<Float>,
+    ) -> impl Iterator<Item = RawChunkIndex> {
+        let center = RawChunkIndex::from_position::<W, H>(position);
+        let r_sqr = range.unwrap() * range.unwrap();
+        let rings = (range.unwrap() / W.min(H) as Float).ceil() as isize + 1;
+        (0..=rings)
+            .flat_map(move |ring| ring_keys(center, ring))
+            .filter(move |k| k.distance_sqr::<W, H>(position) <= r_sqr)
+    }
+
+    /// The item nearest to `position` (closer than `range`) among those `f` maps to `Some`.
+    /// `pos` gives the position of an item (`None` skips it); it is checked first, so `f` (which
+    /// may be expensive) only runs for items closer than the best one found so far.
+    /// Exact: chunks are searched ring by ring until no closer item can exist.
+    pub(crate) fn find_nearest_filter_map<'a, B, P, F>(
+        &'a self,
+        position: Point<Float>,
+        range: NoNeg<Float>,
+        mut pos: P,
+        mut f: F,
+    ) -> Option<(B, NoNeg<Float>)>
+    where
+        P: FnMut(&'a T) -> Option<Point<Float>>,
+        F: FnMut(&'a T) -> Option<B>,
+    {
+        let range = range.unwrap();
+        let mut best: Option<(B, Float)> = None;
+        let mut best_sqr = range * range;
+        let mut visit = |items: &'a [T], best: &mut Option<(B, Float)>, best_sqr: &mut Float| {
+            for item in items {
+                let Some(p) = pos(item) else {
+                    continue;
+                };
+                let d = (position - p).len_sqr();
+                if d < *best_sqr {
+                    if let Some(other) = f(item) {
+                        *best_sqr = d;
+                        *best = Some((other, d));
+                    }
+                }
+            }
+        };
+
+        let center = RawChunkIndex::from_position::<W, H>(position);
+        let rings = (range / W.min(H) as Float).ceil() as isize + 1;
+        if ((2 * rings + 1) * (2 * rings + 1)) as usize > self.chunks.len() * 2 {
+            // sparse world: cheaper to check every stored chunk
+            for k in self.sorted_keys() {
+                if k.distance_sqr::<W, H>(position) < best_sqr {
+                    visit(&self.chunks[&k].items, &mut best, &mut best_sqr);
                 }
             }
         } else {
-            if value.x >= 0 {
-                Self {
-                    tp: ChunkType::FromBottomLeft,
-                    x: value.x as usize,
-                    y: (-1 - value.y) as usize,
+            for ring in 0..=rings {
+                // every point of ring `ring` is at least `ring - 1` chunks away
+                let bound = (ring - 1).max(0) as Float * W.min(H) as Float;
+                if bound * bound >= best_sqr {
+                    break;
                 }
-            } else {
-                Self {
-                    tp: ChunkType::FromBottomRight,
-                    x: (-1 - value.x) as usize,
-                    y: (-1 - value.y) as usize,
+                for k in ring_keys(center, ring) {
+                    // cheap bounds check before the hash lookup
+                    if k.distance_sqr::<W, H>(position) < best_sqr {
+                        if let Some(c) = self.chunks.get(&k) {
+                            visit(&c.items, &mut best, &mut best_sqr);
+                        }
+                    }
                 }
             }
         }
+        best.map(|(b, d)| (b, NoNeg::wrap(d.sqrt()).unwrap()))
     }
-}
 
-impl From<ChunkIndex> for RawChunkIndex {
-    fn from(value: ChunkIndex) -> Self {
-        match value.tp {
-            ChunkType::FromTopLeft => Self {
-                x: value.x as isize,
-                y: value.y as isize,
-            },
-            ChunkType::FromTopRight => Self {
-                x: -1 - (value.x as isize),
-                y: value.y as isize,
-            },
-            ChunkType::FromBottomLeft => Self {
-                x: value.x as isize,
-                y: -1 - (value.y as isize),
-            },
-            ChunkType::FromBottomRight => Self {
-                x: -1 - (value.x as isize),
-                y: -1 - (value.y as isize),
-            },
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.chunks().flat_map(|(_, items)| items.iter())
+    }
+
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        let mut chunks: Vec<_> = self.chunks.iter_mut().collect();
+        chunks.sort_unstable_by_key(|(k, _)| **k);
+        chunks.into_iter().flat_map(|(_, c)| c.items.iter_mut())
+    }
+
+    /// Moves items of chunk `key` that left it into the chunks of their positions.
+    /// Calls `moved_to` with every chunk that received an item.
+    pub(crate) fn rechunk<F>(&mut self, key: RawChunkIndex, moved_to: F)
+    where
+        T: Position,
+        F: FnMut(RawChunkIndex),
+    {
+        self.rechunk_where(key, |_| true, moved_to)
+    }
+
+    /// Like [`Self::rechunk`], but only items for which `may_have_moved` is true are checked.
+    pub(crate) fn rechunk_where<P, F>(
+        &mut self,
+        key: RawChunkIndex,
+        mut may_have_moved: P,
+        mut moved_to: F,
+    ) where
+        T: Position,
+        P: FnMut(&T) -> bool,
+        F: FnMut(RawChunkIndex),
+    {
+        let Some(c) = self.chunks.get_mut(&key) else {
+            return;
+        };
+        let items = &mut c.items;
+        let mut moved = Vec::new();
+        let mut i = 0;
+        while i < items.len() {
+            if !may_have_moved(&items[i]) {
+                i += 1;
+                continue;
+            }
+            let new_key = RawChunkIndex::from_position::<W, H>(items[i].position());
+            if new_key != key {
+                moved.push((items.remove(i), new_key));
+            } else {
+                i += 1;
+            }
+        }
+        for (item, new_key) in moved {
+            self.chunks.entry(new_key).or_default().add(item);
+            moved_to(new_key);
         }
     }
+
+    /// Moves all items to chunks corresponding to their position.
+    pub(crate) fn shuffle(&mut self)
+    where
+        T: Position,
+    {
+        for key in self.sorted_keys() {
+            self.rechunk(key, |_| {});
+        }
+    }
+
+    pub(crate) fn collect_unused_chunks(&mut self) {
+        self.chunks.retain(|_, c| !c.items.is_empty());
+    }
 }
 
-#[derive(Clone)]
-pub(crate) struct Index {
-    chunk_index: ChunkIndex,
-    item_index: usize,
+/// Keys of the square ring of chunks at Chebyshev distance `ring` from `center`.
+fn ring_keys(center: RawChunkIndex, ring: isize) -> impl Iterator<Item = RawChunkIndex> {
+    let (cx, cy) = (center.x, center.y);
+    let side = if ring == 0 { 1 } else { 2 * ring + 1 };
+    // top and bottom rows, then left and right columns without corners
+    let rows = (0..side).flat_map(move |i| {
+        let x = cx - ring + i;
+        let top = RawChunkIndex::new(x, cy - ring);
+        let bottom = RawChunkIndex::new(x, cy + ring);
+        std::iter::once(top).chain((ring > 0).then_some(bottom))
+    });
+    let cols = (1..(side - 1).max(1)).flat_map(move |i| {
+        let y = cy - ring + i;
+        [
+            RawChunkIndex::new(cx - ring, y),
+            RawChunkIndex::new(cx + ring, y),
+        ]
+    });
+    rows.chain(cols.filter(move |_| ring > 0))
 }
 
 impl<T, const W: usize, const H: usize> std::ops::Index<Index> for ChunkedVec<T, W, H> {
     type Output = T;
-    fn index<'a>(&'a self, i: Index) -> &'a T {
-        &self[i.chunk_index].items[i.item_index]
+    fn index(&self, i: Index) -> &T {
+        &self.chunks[&i.chunk_index].items[i.item_index]
     }
 }
 
+/// If an item's extent grows, call [`ChunkedVec::grow_extent`].
 impl<T, const W: usize, const H: usize> std::ops::IndexMut<Index> for ChunkedVec<T, W, H> {
-    fn index_mut<'a>(&'a mut self, i: Index) -> &'a mut T {
-        &mut i.chunk_index.tp.part_mut(self)[i.chunk_index.y][i.chunk_index.x].items[i.item_index]
+    fn index_mut(&mut self, i: Index) -> &mut T {
+        &mut self.chunks.get_mut(&i.chunk_index).unwrap().items[i.item_index]
     }
 }
 
-impl<T, const W: usize, const H: usize> std::ops::Index<ChunkIndex> for ChunkedVec<T, W, H> {
-    type Output = Chunk<T>;
-    fn index<'a>(&'a self, i: ChunkIndex) -> &'a Chunk<T> {
-        &i.tp.part(self)[i.y][i.x]
-    }
-}
-
-impl<T, const W: usize, const H: usize> std::ops::IndexMut<ChunkIndex> for ChunkedVec<T, W, H> {
-    fn index_mut<'a>(&'a mut self, i: ChunkIndex) -> &'a mut Chunk<T> {
-        &mut i.tp.part_mut(self)[i.y][i.x]
-    }
-}
-
-impl<T, const W: usize, const H: usize> FromIterator<T> for ChunkedVec<T, W, H>
-where
-    T: Position,
-{
+impl<T: Position, const W: usize, const H: usize> FromIterator<T> for ChunkedVec<T, W, H> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let mut vec = ChunkedVec::default();
-        for v in iter {
-            vec.push(v);
+        let mut result = Self::default();
+        for item in iter {
+            result.push(item);
         }
-        vec
+        result
     }
 }
 
 impl<T, const W: usize, const H: usize> Default for ChunkedVec<T, W, H> {
     fn default() -> Self {
         Self {
-            from_top_left: Default::default(),
-            from_top_right: Default::default(),
-            from_bottom_left: Default::default(),
-            from_bottom_right: Default::default(),
+            chunks: Default::default(),
             len: 0,
+            max_extent: 0.,
         }
     }
 }
 
-pub(crate) struct CircularTraverseIterator<T, const W: usize, const H: usize> {
-    index: RawChunkIndex,
-    iteration: usize,
-    i: usize,
-    max_i: usize,
-    // rect: Rect<Float>,
-    position: Point<Float>,
-    range: NoNeg<Float>,
-    number_of_key_skips: usize,
-    _dp: PhantomData<T>,
-}
-
-impl<T, const W: usize, const H: usize> CircularTraverseIterator<T, W, H> {
-    fn new(position: Point<Float>, range: NoNeg<Float>) -> Self {
-        let index = RawChunkIndex::from_position::<W, H>(position);
-        Self {
-            index: RawChunkIndex {
-                x: index.x - 1,
-                y: index.y,
-            },
-            iteration: 0,
-            i: 0,
-            max_i: 0,
-            position,
-            range,
-            number_of_key_skips: 0,
-            _dp: Default::default(),
-        }
+/// Serialized as the list of non empty chunks in sorted order, so a save round trip preserves
+/// the order of items.
+impl<T: Serialize, const W: usize, const H: usize> Serialize for ChunkedVec<T, W, H> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let chunks: Vec<(RawChunkIndex, &Vec<T>)> = self
+            .sorted_keys()
+            .into_iter()
+            .map(|k| (k, &self.chunks[&k].items))
+            .filter(|(_, items)| !items.is_empty())
+            .collect();
+        chunks.serialize(serializer)
     }
 }
 
-impl<T, const W: usize, const H: usize> Iterator for CircularTraverseIterator<T, W, H> {
-    type Item = ChunkIndex;
+impl<'de, T: Deserialize<'de> + Position, const W: usize, const H: usize> Deserialize<'de>
+    for ChunkedVec<T, W, H>
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let chunks: Vec<(RawChunkIndex, Vec<T>)> = Vec::deserialize(deserializer)?;
+        let len = chunks.iter().map(|(_, items)| items.len()).sum();
+        let mut result = Self {
+            chunks: chunks
+                .into_iter()
+                .map(|(k, items)| (k, Chunk { items, extent: 0. }))
+                .collect(),
+            len,
+            max_extent: 0.,
+        };
+        result.refresh_extents();
+        Ok(result)
+    }
+}
 
-    fn next(&mut self) -> Option<Self::Item> {
-        enum StepResult {
-            Stop,
-            Skip,
-            Accept(ChunkIndex),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{Rng, SeedableRng};
+    use rand_pcg::Pcg64;
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    struct Item(Float, Float);
+
+    impl Item {
+        fn new(p: Point<Float>) -> Self {
+            Self(*p.x(), *p.y())
         }
+    }
 
-        let mut step = || -> StepResult {
-            match self.iteration % 4 {
-                0 => self.index.x += 1,
-                1 => self.index.y += 1,
-                2 => self.index.x -= 1,
-                3 => self.index.y -= 1,
-                _ => panic!("Undefined bahaviour"),
-            };
+    impl Position for Item {
+        fn position(&self) -> Point<Float> {
+            (self.0, self.1).into()
+        }
+    }
 
-            if self.i >= self.max_i {
-                self.i = 0;
-                self.max_i = self.iteration as usize / 2;
-                self.iteration += 1;
-            } else {
-                self.i += 1;
+    impl Position for &Item {
+        fn position(&self) -> Point<Float> {
+            (self.0, self.1).into()
+        }
+    }
+
+    #[test]
+    fn rings_cover_squares_once() {
+        let c = RawChunkIndex::new(3, -2);
+        assert_eq!(ring_keys(c, 0).collect::<Vec<_>>(), vec![c]);
+        for ring in 1..4 {
+            let keys: Vec<_> = ring_keys(c, ring).collect();
+            assert_eq!(keys.len() as isize, 8 * ring);
+            let mut dedup = keys.clone();
+            dedup.sort();
+            dedup.dedup();
+            assert_eq!(dedup.len(), keys.len());
+            for k in keys {
+                assert_eq!((k.x - c.x).abs().max((k.y - c.y).abs()), ring);
             }
+        }
+    }
 
-            let tile: Rect<_> = (
-                self.index.x as Float * W as Float,
-                self.index.y as Float * H as Float,
-                W as Float,
-                H as Float,
+    #[test]
+    fn nearest_is_exact_across_chunk_borders() {
+        let mut rng = Pcg64::seed_from_u64(3);
+        let items: Vec<Item> = (0..3000)
+            .map(|_| {
+                Item(
+                    rng.random_range(-500. ..500.),
+                    rng.random_range(-500. ..500.),
+                )
+            })
+            .collect();
+        let v: ChunkedVec<Item, 64, 64> = items.iter().cloned().collect();
+        assert_eq!(v.len(), items.len());
+        for _ in 0..200 {
+            let p: Point<Float> = (
+                rng.random_range(-600. ..600.),
+                rng.random_range(-600. ..600.),
             )
                 .into();
-            let instersects = tile.instersects_circle(self.position, self.range);
-
-            if self.i == 0 && !instersects {
-                self.number_of_key_skips += 1;
-            }
-
-            if self.number_of_key_skips > 5 {
-                StepResult::Stop
-            } else {
-                if instersects {
-                    StepResult::Accept(self.index.clone().into())
-                } else {
-                    StepResult::Skip
-                }
-            }
-        };
-
-        loop {
-            match step() {
-                StepResult::Stop => break None,
-                StepResult::Skip => {}
-                StepResult::Accept(chunk_index) => break Some(chunk_index),
-            }
+            let range = NoNeg::wrap(rng.random_range(1. ..300.)).unwrap();
+            let expected = items
+                .iter()
+                .map(|i| (i, (p - i.position()).len()))
+                .filter(|(_, d)| *d < range.unwrap())
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let found = v.find_nearest_filter_map(p, range, |i| Some(i.position()), Some);
+            assert_eq!(found.map(|(i, _)| i), expected.map(|(i, _)| i));
         }
+    }
+
+    #[test]
+    fn serialization_round_trip_keeps_order_and_rechunk_moves_items() {
+        let mut v: ChunkedVec<Item, 64, 64> = Default::default();
+        for i in 0..10 {
+            v.push(Item::new((i as Float * 30., -(i as Float) * 20.).into()));
+        }
+        let json = serde_json::to_string(&v).unwrap();
+        let w: ChunkedVec<Item, 64, 64> = serde_json::from_str(&json).unwrap();
+        assert_eq!(v.iter().collect::<Vec<_>>(), w.iter().collect::<Vec<_>>());
+
+        let key = RawChunkIndex::from_position::<64, 64>((0., 0.).into());
+        v.chunk_mut(key).unwrap()[0] = Item(100., 100.);
+        let mut moved = vec![];
+        v.rechunk(key, |k| moved.push(k));
+        assert_eq!(moved, vec![RawChunkIndex::new(1, 1)]);
+        assert_eq!(v.len(), 10);
+        assert!(v.chunk(RawChunkIndex::new(1, 1)).unwrap().len() == 1);
     }
 }

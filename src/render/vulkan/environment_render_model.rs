@@ -1,7 +1,7 @@
 use bugs_lib::{
     chunk::RawChunkIndex,
     color::Color,
-    environment::Environment,
+    environment::{Environment, BUG_CHUNK_SIZE, FOOD_CHUNK_SIZE},
     math::{map_into_range, Point, Rect, Size},
     utils::Float,
 };
@@ -361,10 +361,10 @@ impl<T> EnvironmentRenderModel<T> for VulkanEnvironmentRenderModel {
         for (index, ocupants) in environment.food_chunks_in_area(view_port_rect_in_world_space) {
             let index: RawChunkIndex = index.into();
             let rect = &Rect::from((
-                index.x() as Float * 256.,
-                index.y() as Float * 256.,
-                256.,
-                256.,
+                index.x() as Float * FOOD_CHUNK_SIZE as Float,
+                index.y() as Float * FOOD_CHUNK_SIZE as Float,
+                FOOD_CHUNK_SIZE as Float,
+                FOOD_CHUNK_SIZE as Float,
             ));
             if view_port_rect_in_world_space.contains(&rect)
                 || view_port_rect_in_world_space.instersects(&rect)
@@ -381,10 +381,10 @@ impl<T> EnvironmentRenderModel<T> for VulkanEnvironmentRenderModel {
         for (index, ocupants) in environment.bug_chunks_in_area(view_port_rect_in_world_space) {
             let index: RawChunkIndex = index.into();
             let rect = &Rect::from((
-                index.x() as Float * 256.,
-                index.y() as Float * 256.,
-                256.,
-                256.,
+                index.x() as Float * BUG_CHUNK_SIZE as Float,
+                index.y() as Float * BUG_CHUNK_SIZE as Float,
+                BUG_CHUNK_SIZE as Float,
+                BUG_CHUNK_SIZE as Float,
             ));
             if view_port_rect_in_world_space.contains(&rect)
                 || view_port_rect_in_world_space.instersects(&rect)
