@@ -2,15 +2,16 @@ use crate::{
     color::Color,
     math::{self, clamp_into_range, noneg_float, Angle, DeltaAngle, NoNeg},
     resources::{ResourceMap, RECIPE_COUNT},
+    shape::{BodyShape, Decoration},
     utils::{Float, RequiredToBeInRange as _},
 };
 use simple_neural_net::{normalizers, Arr, Layer as _, Perceptron, PerceptronLayer};
 use std::f64::consts::PI;
 
 // Must match `INPUT_SIZE`, `HIDDEN_SIZE` and `OUTPUT_SIZE` (the macro needs literals).
-simple_neural_net::compose_layers!(Net, 24, 16, 16);
+simple_neural_net::compose_layers!(Net, 29, 16, 16);
 
-pub const INPUT_SIZE: usize = 24;
+pub const INPUT_SIZE: usize = 29;
 pub const HIDDEN_SIZE: usize = 16;
 pub const OUTPUT_SIZE: usize = 16;
 
@@ -46,7 +47,10 @@ pub(crate) const fn l1_bias_gene(output: usize) -> usize {
 
 /// Indices of net inputs.
 pub mod input {
-    use crate::resources::Resource;
+    use crate::{
+        resources::Resource,
+        shape::{BodyShape, Decoration},
+    };
 
     /// Total amount of resources relative to capacity.
     pub const TOTAL_FILL: usize = 0;
@@ -70,6 +74,26 @@ pub mod input {
     pub const FOOD_APPETITE: usize = GROWTH_FILL + 1;
     /// 1 if somebody drained this bug during the previous step.
     pub const BEING_DRAINED: usize = FOOD_APPETITE + 1;
+    /// Shape of the nearest bug, one hot: one input per shape except the capsule (all zeros).
+    const BUG_SHAPE_START: usize = BEING_DRAINED + 1;
+    /// Decoration of the nearest bug, one hot: one input per decoration except none (all zeros).
+    const BUG_DECORATION_START: usize = BUG_SHAPE_START + BodyShape::COUNT - 1;
+
+    /// Input which is 1 when the nearest bug has `shape` (`None` for the capsule).
+    pub const fn bug_shape(shape: BodyShape) -> Option<usize> {
+        match shape.index() {
+            0 => None,
+            i => Some(BUG_SHAPE_START + i - 1),
+        }
+    }
+
+    /// Input which is 1 when the nearest bug has `decoration` (`None` for no decoration).
+    pub const fn bug_decoration(decoration: Decoration) -> Option<usize> {
+        match decoration.index() {
+            0 => None,
+            i => Some(BUG_DECORATION_START + i - 1),
+        }
+    }
 
     /// Amount of `resource` relative to capacity.
     pub const fn resource_fill(resource: Resource) -> usize {
@@ -79,7 +103,7 @@ pub mod input {
     /// Short labels for the brain view.
     pub const LABELS: [&str; super::INPUT_SIZE] = [
         "Fil", "FP/", "R-F", "FS", "A", "BP/", "R-B", "a", "r", "g", "b", "BS", "Emb", "Hc", "Su",
-        "ATP", "Pr", "Ac", "Am", "Gr", "Ap", "Drd", "-", "-",
+        "ATP", "Pr", "Ac", "Am", "Gr", "Ap", "Drd", "Pc", "Rr", "Hx", "Dm", "Ha", "Te", "Fl",
     ];
 
     /// Full names for the brain view, in the same order as [`LABELS`].
@@ -106,8 +130,13 @@ pub mod input {
         "growth fill: growth / max growth",
         "appetite: consumption rate of the nearest food's resource",
         "being drained (1 if drained during previous step)",
-        "unused",
-        "unused",
+        "nearest bug shape: pointy capsule",
+        "nearest bug shape: rounded rectangle",
+        "nearest bug shape: hexagon",
+        "nearest bug shape: diamond",
+        "nearest bug decoration: hairs",
+        "nearest bug decoration: tentacles",
+        "nearest bug decoration: flagellum",
     ];
 }
 
@@ -240,6 +269,8 @@ pub struct BugInfo {
     pub direction: Angle<Float>,
     pub color: Color,
     pub relative_radius: NoNeg<Float>,
+    pub shape: BodyShape,
+    pub decoration: Decoration,
 }
 
 #[derive(Debug, Clone)]
@@ -331,6 +362,12 @@ impl From<Input> for [Float; INPUT_SIZE] {
             r[input::BUG_COLOR_R] = bug.color.r;
             r[input::BUG_COLOR_G] = bug.color.g;
             r[input::BUG_COLOR_B] = bug.color.b;
+            if let Some(i) = input::bug_shape(bug.shape) {
+                r[i] = 1.;
+            }
+            if let Some(i) = input::bug_decoration(bug.decoration) {
+                r[i] = 1.;
+            }
         }
         r[input::BUG_RADIUS] = value
             .nearest_bug
@@ -431,6 +468,20 @@ mod tests {
         }
         assert!(input::NAMES[input::GROWTH_FILL].starts_with("growth"));
         assert!(input::NAMES[input::BEING_DRAINED].starts_with("being drained"));
+        assert_eq!(input::bug_shape(BodyShape::Capsule), None);
+        for shape in &BodyShape::ALL[1..] {
+            assert!(input::NAMES[input::bug_shape(*shape).unwrap()].ends_with(shape.name()));
+        }
+        assert_eq!(input::bug_decoration(Decoration::None), None);
+        for decoration in &Decoration::ALL[1..] {
+            let i = input::bug_decoration(*decoration).unwrap();
+            assert!(input::NAMES[i].ends_with(decoration.name()));
+        }
+        assert_eq!(
+            input::bug_decoration(Decoration::Flagellum),
+            Some(INPUT_SIZE - 1),
+            "every input is used"
+        );
         assert!(output::NAMES[output::EXPEL_RATE].starts_with("expel"));
         assert!(output::NAMES[output::USED..].iter().all(|n| *n == "unused"));
     }

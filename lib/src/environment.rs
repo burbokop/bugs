@@ -368,6 +368,7 @@ fn founder_body(genes: &mut [Float]) {
     }
     genes[body::DRAIN] = 0.;
     genes[body::SHAPE.start + crate::shape::BodyShape::Capsule.index()] = 1.;
+    genes[body::DECORATION.start + crate::shape::Decoration::None.index()] = 1.;
 }
 
 /// Brain genes making founders turn towards visible food and slow down (but keep moving) near it.

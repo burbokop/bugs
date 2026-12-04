@@ -3,10 +3,10 @@ use crate::{
     render::{
         diet, diet_parts, resource_rgb,
         sdl::{
-            clip_segment_to_canvas, color_to_sdl2_rgba_color, draw_bug_chunks,
-            draw_bug_chunks_simplified, draw_circle_outline, draw_crc_chunks_simplified,
-            draw_diet_chunks_simplified, draw_filled_circle, draw_food_chunks,
-            draw_food_chunks_simplified, rect_to_sdl2_rect,
+            bug_shape::{draw_bug, BodyFill, DecorationState},
+            clip_segment_to_canvas, draw_bug_chunks, draw_bug_chunks_simplified,
+            draw_circle_outline, draw_crc_chunks_simplified, draw_diet_chunks_simplified,
+            draw_filled_circle, draw_food_chunks, draw_food_chunks_simplified, rect_to_sdl2_rect,
         },
         Camera, EnvironmentRenderModel, SpeciesColoring,
     },
@@ -95,12 +95,14 @@ fn draw_drain_links<T>(
 
 pub struct SdlEnvironmentRenderModel {
     font_bytes: Vec<u8>,
+    decorations: DecorationState,
 }
 
 impl Default for SdlEnvironmentRenderModel {
     fn default() -> Self {
         Self {
             font_bytes: monospace_font_bytes(),
+            decorations: Default::default(),
         }
     }
 }
@@ -298,18 +300,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                 for bug in environment.bugs() {
                     let position = &transformation * &bug.position();
 
-                    let rotation = complexible::complex_numbers::ComplexNumber::from_polar(
-                        1.,
-                        complexible::complex_numbers::Angle::from_radians(bug.rotation().radians()),
-                    );
-                    let pos = complexible::complex_numbers::ComplexNumber::from_cartesian(
-                        *position.x(),
-                        *position.y(),
-                    );
-
                     let radius = bug.bounding_radius() * scale;
-
-                    let size = 5. * scale * bug.size().unwrap();
 
                     let aabb = Rect::from_center(position, (radius * 2., radius * 2.).into());
 
@@ -317,97 +308,24 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                         || view_port_rect.instersects(&aabb)
                         || Some(bug.id()) == *selected_bug_id
                     {
-                        let p0 = complexible::complex_numbers::ComplexNumber::from_cartesian(
-                            4. * size,
-                            0. * size,
-                        );
-                        let p1 = complexible::complex_numbers::ComplexNumber::from_cartesian(
-                            -1. * size,
-                            -1. * size,
-                        );
-                        let p2 = complexible::complex_numbers::ComplexNumber::from_cartesian(
-                            -1. * size,
-                            1. * size,
-                        );
-
-                        let pp0 = p0.mul(&rotation).add(&pos);
-                        let pp1 = p1.mul(&rotation).add(&pos);
-                        let pp2 = p2.mul(&rotation).add(&pos);
-
-                        let fill_color = match species_coloring {
-                            Some(coloring) => coloring.color(&bug),
-                            None => bug.color().clone(),
-                        };
-
-                        if species_coloring.is_some_and(|c| c.is_reference(&bug)) {
-                            // Thick outline around bugs of the selected species.
-                            for k in 1..=4 {
-                                let grow = 1. + 0.12 * k as Float;
-                                let center = pp0.add(&pp1).add(&pp2).mul_n(1. / 3.);
-                                let scaled = |p: &complexible::complex_numbers::ComplexNumber| {
-                                    p.sub(&center).mul_n(grow).add(&center)
-                                };
-                                let (q0, q1, q2) = (scaled(&pp0), scaled(&pp1), scaled(&pp2));
-                                canvas
-                                    .trigon(
-                                        q0.real() as i16,
-                                        q0.imag() as i16,
-                                        q1.real() as i16,
-                                        q1.imag() as i16,
-                                        q2.real() as i16,
-                                        q2.imag() as i16,
-                                        Color::RGB(0, 0, 0),
-                                    )
-                                    .unwrap();
-                            }
-                        }
-
-                        if environment_display_mode == EnvironmentDisplayMode::Diet {
-                            // Slices from the tip, with the back edge split by diet shares, so
-                            // each slice's area is proportional to its share.
-                            let mut start = 0.;
-                            for (color, share) in diet_parts(&diet(&bug)) {
-                                let end = start + share;
-                                let a = pp1.add(&pp2.sub(&pp1).mul_n(start));
-                                let b = pp1.add(&pp2.sub(&pp1).mul_n(end));
-                                canvas
-                                    .filled_trigon(
-                                        pp0.real() as i16,
-                                        pp0.imag() as i16,
-                                        a.real() as i16,
-                                        a.imag() as i16,
-                                        b.real() as i16,
-                                        b.imag() as i16,
-                                        color_to_sdl2_rgba_color(&color),
-                                    )
-                                    .unwrap();
-                                start = end;
-                            }
+                        let fill = if environment_display_mode == EnvironmentDisplayMode::Diet {
+                            BodyFill::Parts(diet_parts(&diet(&bug)))
                         } else {
-                            canvas
-                                .filled_trigon(
-                                    pp0.real() as i16,
-                                    pp0.imag() as i16,
-                                    pp1.real() as i16,
-                                    pp1.imag() as i16,
-                                    pp2.real() as i16,
-                                    pp2.imag() as i16,
-                                    color_to_sdl2_rgba_color(&fill_color),
-                                )
-                                .unwrap();
-                        }
-
-                        canvas
-                            .trigon(
-                                pp0.real() as i16,
-                                pp0.imag() as i16,
-                                pp1.real() as i16,
-                                pp1.imag() as i16,
-                                pp2.real() as i16,
-                                pp2.imag() as i16,
-                                Color::RGB(255, 183, 195),
-                            )
-                            .unwrap();
+                            BodyFill::Color(match species_coloring {
+                                Some(coloring) => coloring.color(&bug),
+                                None => bug.color().clone(),
+                            })
+                        };
+                        draw_bug(
+                            &mut canvas,
+                            &self.decorations,
+                            &bug,
+                            &transformation,
+                            scale,
+                            fill,
+                            Color::RGB(255, 183, 195),
+                            species_coloring.is_some_and(|c| c.is_reference(&bug)),
+                        );
 
                         if &Some(bug.id()) == selected_bug_id {
                             if let Some(log) = bug.last_brain_log() {
@@ -605,6 +523,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                         }
                     }
                 }
+                self.decorations.end_frame();
             }
 
             if let Some(tool_action_point) = tool_action_point {

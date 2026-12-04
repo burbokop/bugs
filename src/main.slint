@@ -356,6 +356,7 @@ global Utils {
             : code == 16 ? "enzyme"
             : code == 17 ? "drain strength"
             : code == 18 ? "body shape"
+            : code == 19 ? "decoration"
             : "not used";
     }
 }
@@ -691,6 +692,7 @@ export component MainWindow inherits Window {
                         : self.region == 16 ? #3a86ff  // enzymes
                         : self.region == 17 ? #8d0801  // drain
                         : self.region == 18 ? #b5838d  // body shape
+                        : self.region == 19 ? #c9ada7  // decoration
                         : #001219;                     // not used
                 }
 

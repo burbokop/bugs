@@ -17,6 +17,7 @@ use crate::{
     brain::{self, input, output, Brain},
     color::Color,
     resources::{Resource, RECIPE_COUNT},
+    shape::{BodyShape, Decoration},
     utils::Float,
 };
 
@@ -60,6 +61,14 @@ static PROBES: LazyLock<Vec<[Float; brain::INPUT_SIZE]>> = LazyLock::new(|| {
                 p[input::BUG_COLOR_G] = rng.random();
                 p[input::BUG_COLOR_B] = rng.random();
                 p[input::BUG_RADIUS] = rng.random();
+                let shape = BodyShape::ALL[rng.random_range(0..BodyShape::COUNT)];
+                if let Some(i) = input::bug_shape(shape) {
+                    p[i] = 1.;
+                }
+                let decoration = Decoration::ALL[rng.random_range(0..Decoration::COUNT)];
+                if let Some(i) = input::bug_decoration(decoration) {
+                    p[i] = 1.;
+                }
             } else {
                 p[input::BUG_DISTANCE] = 1.;
                 p[input::BUG_RADIUS] = 1.;

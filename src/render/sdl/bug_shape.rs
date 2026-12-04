@@ -1,0 +1,290 @@
+//! Drawing bug bodies (their hit box shapes) and their decorations.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
+
+use bugs_lib::{
+    bug::Bug,
+    color::Color as BugColor,
+    math::{Matrix, Point},
+    shape::{point_separation, Decoration, RoundedPolygon, V2},
+    utils::Float,
+};
+use sdl2::{gfx::primitives::DrawRenderer, pixels::Color, render::Canvas, surface::Surface};
+
+use crate::render::sdl::color_to_sdl2_rgba_color;
+
+/// Segments of a tentacle.
+const TENTACLE_SEGMENTS: usize = 8;
+/// Tentacle length relative to the body length.
+const TENTACLE_LENGTH: Float = 0.9;
+/// Fraction of velocity a tentacle point keeps per frame.
+const TENTACLE_DAMPING: Float = 0.85;
+
+/// A rope simulated with verlet integration, its first point pinned to the body.
+struct Rope {
+    points: [V2; TENTACLE_SEGMENTS + 1],
+    previous: [V2; TENTACLE_SEGMENTS + 1],
+}
+
+impl Rope {
+    fn new(anchor: V2, direction: V2, segment: Float) -> Self {
+        let points = std::array::from_fn(|i| anchor + direction * (segment * i as Float));
+        Self {
+            points,
+            previous: points,
+        }
+    }
+
+    /// One frame: points keep their velocity (damped), then sway a little and are pulled back
+    /// to their segment length, following the anchor.
+    fn step(&mut self, anchor: V2, segment: Float, sway: V2) {
+        for i in 1..self.points.len() {
+            let velocity = (self.points[i] - self.previous[i]) * TENTACLE_DAMPING;
+            self.previous[i] = self.points[i];
+            self.points[i] += velocity + sway * (i as Float / TENTACLE_SEGMENTS as Float);
+        }
+        self.points[0] = anchor;
+        self.previous[0] = anchor;
+        for i in 1..self.points.len() {
+            let d = self.points[i] - self.points[i - 1];
+            let len = d.len();
+            if len > 1e-9 {
+                self.points[i] = self.points[i - 1] + d * (segment / len);
+            }
+        }
+    }
+}
+
+struct Tentacles {
+    ropes: Vec<Rope>,
+    /// Frame in which these tentacles were drawn last.
+    frame: u64,
+}
+
+/// State of decorations which persists between frames (rope physics of tentacles).
+/// Only bugs that are drawn are simulated.
+#[derive(Default)]
+pub(crate) struct DecorationState {
+    tentacles: RefCell<HashMap<usize, Tentacles>>,
+    frame: Cell<u64>,
+}
+
+impl DecorationState {
+    /// Call once per frame after drawing: forgets tentacles of bugs that weren't drawn.
+    pub(crate) fn end_frame(&self) {
+        let frame = self.frame.get();
+        self.tentacles.borrow_mut().retain(|_, t| t.frame == frame);
+        self.frame.set(frame + 1);
+    }
+}
+
+fn to_screen(transformation: &Matrix<Float>, p: V2) -> V2 {
+    (transformation * &Point::from((p.x, p.y))).into()
+}
+
+fn line(canvas: &mut Canvas<Surface>, a: V2, b: V2, width: Float, color: Color) {
+    if width <= 1.5 {
+        let _ = canvas.line(a.x as i16, a.y as i16, b.x as i16, b.y as i16, color);
+    } else {
+        let _ = canvas.thick_line(
+            a.x as i16,
+            a.y as i16,
+            b.x as i16,
+            b.y as i16,
+            width.min(255.) as u8,
+            color,
+        );
+    }
+}
+
+fn polygon(
+    canvas: &mut Canvas<Surface>,
+    points: &[V2],
+    fill: Option<Color>,
+    outline: Option<Color>,
+) {
+    let vx: Vec<i16> = points.iter().map(|p| p.x as i16).collect();
+    let vy: Vec<i16> = points.iter().map(|p| p.y as i16).collect();
+    if let Some(color) = fill {
+        let _ = canvas.filled_polygon(&vx, &vy, color);
+    }
+    if let Some(color) = outline {
+        let _ = canvas.polygon(&vx, &vy, color);
+    }
+}
+
+/// How a bug body is filled.
+pub(crate) enum BodyFill {
+    Color(BugColor),
+    /// Sectors of the given colors and shares (summing to 1).
+    Parts(Vec<(BugColor, Float)>),
+}
+
+/// Draws the body of `bug` (its hit box) and its decoration.
+/// `reference` adds a thick outline (bug of the selected species).
+pub(crate) fn draw_bug<T>(
+    canvas: &mut Canvas<Surface>,
+    state: &DecorationState,
+    bug: &Bug<T>,
+    transformation: &Matrix<Float>,
+    scale: Float,
+    fill: BodyFill,
+    outline: Color,
+    reference: bool,
+) {
+    let center = to_screen(transformation, bug.position().into());
+    let pixels = bug.bounding_radius() * scale;
+    if pixels < 1.5 {
+        let color = match &fill {
+            BodyFill::Color(c) => color_to_sdl2_rgba_color(c),
+            BodyFill::Parts(parts) => parts
+                .first()
+                .map(|(c, _)| color_to_sdl2_rgba_color(c))
+                .unwrap_or(outline),
+        };
+        let _ = canvas.pixel(center.x as i16, center.y as i16, color);
+        return;
+    }
+
+    let shape = bug.hit_shape();
+    draw_decoration(canvas, state, bug, &shape, transformation, scale);
+
+    let arc_segments = ((pixels / 6.) as usize).clamp(1, 6);
+    let outline_points: Vec<V2> = shape
+        .outline(arc_segments)
+        .into_iter()
+        .map(|p| to_screen(transformation, p))
+        .collect();
+
+    if reference {
+        // thick black outline around bugs of the selected species
+        for k in 1..=4 {
+            let grow = 1. + 0.06 * k as Float;
+            let scaled: Vec<V2> = outline_points
+                .iter()
+                .map(|p| center + (*p - center) * grow)
+                .collect();
+            polygon(canvas, &scaled, None, Some(Color::RGB(0, 0, 0)));
+        }
+    }
+
+    match fill {
+        BodyFill::Color(color) => polygon(
+            canvas,
+            &outline_points,
+            Some(color_to_sdl2_rgba_color(&color)),
+            None,
+        ),
+        BodyFill::Parts(parts) => {
+            // sectors from the center, each over a run of outline points proportional to its share
+            let n = outline_points.len();
+            let mut start = 0.;
+            for (color, share) in parts {
+                let end = start + share;
+                let (a, b) = (
+                    (start * n as Float).round() as usize,
+                    ((end * n as Float).round() as usize).min(n),
+                );
+                if b > a {
+                    let mut sector = Vec::with_capacity(b - a + 2);
+                    sector.push(center);
+                    sector.extend((a..=b).map(|i| outline_points[i % n]));
+                    polygon(
+                        canvas,
+                        &sector,
+                        Some(color_to_sdl2_rgba_color(&color)),
+                        None,
+                    );
+                }
+                start = end;
+            }
+        }
+    }
+    polygon(canvas, &outline_points, None, Some(outline));
+}
+
+fn draw_decoration<T>(
+    canvas: &mut Canvas<Surface>,
+    state: &DecorationState,
+    bug: &Bug<T>,
+    shape: &RoundedPolygon,
+    transformation: &Matrix<Float>,
+    scale: Float,
+) {
+    let color = color_to_sdl2_rgba_color(bug.color());
+    let dark = Color::RGB(color.r / 2, color.g / 2, color.b / 2);
+    let frame = state.frame.get();
+    let phase = frame as Float * 0.15 + bug.id() as Float;
+    let heading = bug.heading();
+    let side = V2::new(-heading.y, heading.x);
+    let position: V2 = bug.position().into();
+    let (l, w) = (bug.half_length(), bug.half_width());
+    let px = |p: V2| to_screen(transformation, p);
+
+    match bug.decoration() {
+        Decoration::None => {}
+        Decoration::Hairs => {
+            // short hairs evenly distributed along the outline, swaying a little
+            let core = shape.with_radius(0.);
+            let points = shape.outline(3);
+            let step = (points.len() / 24).max(1);
+            for (i, p) in points.iter().enumerate().step_by(step) {
+                let normal = point_separation(&core, *p, heading).normal;
+                let sway = side * ((phase + i as Float).sin() * 0.25);
+                let tip = *p + (normal + sway) * (0.35 * w);
+                line(canvas, px(*p), px(tip), 1., dark);
+            }
+        }
+        Decoration::Flagellum => {
+            // a whip behind the body, waving
+            let base = position - heading * l;
+            let length = 1.2 * l;
+            let segments = 12;
+            let width = (0.15 * w * scale).max(1.);
+            let mut previous = base;
+            for i in 1..=segments {
+                let t = i as Float / segments as Float;
+                let wave = (phase * 2. - t * 7.).sin() * 0.35 * w * t;
+                let p = base - heading * (length * t) + side * wave;
+                line(canvas, px(previous), px(p), width * (1. - 0.6 * t), dark);
+                previous = p;
+            }
+        }
+        Decoration::Tentacles => {
+            // long tentacles hanging from the back, simulated as ropes
+            let anchors = [
+                position - heading * (0.8 * l) + side * (0.5 * w),
+                position - heading * l,
+                position - heading * (0.8 * l) - side * (0.5 * w),
+            ];
+            let segment = 2. * l * TENTACLE_LENGTH / TENTACLE_SEGMENTS as Float;
+            let mut all = state.tentacles.borrow_mut();
+            let tentacles = all.entry(bug.id()).or_insert_with(|| Tentacles {
+                ropes: anchors
+                    .iter()
+                    .map(|a| Rope::new(*a, -heading, segment))
+                    .collect(),
+                frame,
+            });
+            tentacles.frame = frame;
+            let width = (0.12 * w * scale).max(1.);
+            for (k, (rope, anchor)) in tentacles.ropes.iter_mut().zip(anchors).enumerate() {
+                let sway = side * ((phase + k as Float * 2.).sin() * 0.02 * w);
+                rope.step(anchor, segment, sway);
+                for (i, pair) in rope.points.windows(2).enumerate() {
+                    let t = i as Float / TENTACLE_SEGMENTS as Float;
+                    line(
+                        canvas,
+                        px(pair[0]),
+                        px(pair[1]),
+                        width * (1. - 0.7 * t),
+                        dark,
+                    );
+                }
+            }
+        }
+    }
+}

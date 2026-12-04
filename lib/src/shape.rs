@@ -337,6 +337,43 @@ impl BodyShape {
     }
 }
 
+/// Decorations of bug bodies, chosen by genes. They are cosmetic, but other bugs see them
+/// (they are part of the nearest bug input of the brain), so they can mark kin or foes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Decoration {
+    None,
+    /// Short hairs evenly distributed along the outline.
+    Hairs,
+    /// Long tentacles trailing behind (rope physics, simulated by the renderer).
+    Tentacles,
+    /// A whip-like tail.
+    Flagellum,
+}
+
+impl Decoration {
+    pub const COUNT: usize = 4;
+
+    pub const ALL: [Decoration; Self::COUNT] = [
+        Decoration::None,
+        Decoration::Hairs,
+        Decoration::Tentacles,
+        Decoration::Flagellum,
+    ];
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Decoration::None => "none",
+            Decoration::Hairs => "hairs",
+            Decoration::Tentacles => "tentacles",
+            Decoration::Flagellum => "flagellum",
+        }
+    }
+}
+
 /// Result of a distance query between two shapes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Separation {
