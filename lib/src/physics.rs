@@ -8,10 +8,11 @@
 
 use crate::{shape::V2, utils::Float};
 
-/// Linear drag coefficient of a bug per unit of its size. A bug's mass per unit of size is
-/// between ~10 (empty) and ~110 (full), so its velocity relaxes with a time constant of
-/// ~0.1..0.9 seconds regardless of its size.
-pub const BUG_DRAG_PER_SIZE: Float = 120.;
+/// Drag of a bug body per unit of its outline facing the motion directly (see
+/// [`crate::shape::BodyGeometry`]). Calibrated so a founder (a capsule half as wide as long,
+/// 24 long) has a forward drag of 120, which relaxes its velocity with a time constant of
+/// ~0.1..0.9 seconds depending on how full it is.
+pub const BODY_DRAG: Float = 10.66;
 /// Linear drag coefficient of food per unit of its radius. Food of amount 1 glides with a time
 /// constant of ~0.5 seconds, larger food glides longer.
 pub const FOOD_DRAG_PER_RADIUS: Float = 0.7;
@@ -77,6 +78,30 @@ impl Relaxation {
             target * self.dt + excess * self.glide,
         )
     }
+}
+
+/// Force (or torque) driving one degree of freedom with `drag` and `inertia` from velocity `v0`
+/// towards `wanted`: the one keeping `wanted` against drag plus the one reaching it within
+/// `response` seconds, at most `max` in magnitude, and never so much that the velocity would
+/// pass `wanted` within a step of `dt` (long steps would oscillate otherwise).
+pub fn drive(
+    v0: Float,
+    wanted: Float,
+    drag: Float,
+    inertia: Float,
+    response: Float,
+    max: Float,
+    dt: Float,
+) -> Float {
+    let mut force = drag * wanted + inertia * (wanted - v0) / response;
+    let reach = 1. - (-drag / inertia * dt).exp();
+    if reach > 0. {
+        let limit = drag * (v0 + (wanted - v0) / reach);
+        if (wanted >= v0 && force > limit) || (wanted < v0 && force < limit) {
+            force = limit;
+        }
+    }
+    force.clamp(-max, max)
 }
 
 #[cfg(test)]

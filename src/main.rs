@@ -141,7 +141,8 @@ fn gene_region_code(region: GeneRegion) -> i32 {
         GeneRegion::Drain => 17,
         GeneRegion::Shape => 18,
         GeneRegion::Decoration => 19,
-        GeneRegion::Unused => 20,
+        GeneRegion::Aspect => 20,
+        GeneRegion::Unused => 21,
     }
 }
 
