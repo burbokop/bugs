@@ -372,9 +372,11 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             .filter(move |k| k.distance_sqr::<W, H>(position) <= r_sqr)
     }
 
-    /// The item nearest to `position` (closer than `range`) among those `f` maps to `Some`.
-    /// `pos` gives the position of an item (`None` skips it); it is checked first, so `f` (which
-    /// may be expensive) only runs for items closer than the best one found so far.
+    /// The item whose edge is nearest to `position` (closer than `range`) among those `f` maps
+    /// to `Some`, with the distance to its edge (0 if `position` is inside it). `pos` gives the
+    /// center and the radius of an item (`None` skips it); it is checked first, so `f` (which may
+    /// be expensive) only runs for items closer than the best one found so far. Items must not
+    /// be larger than their [`Position::extent`].
     /// Exact: chunks are searched ring by ring until no closer item can exist.
     pub(crate) fn find_nearest_filter_map<'a, B, P, F>(
         &'a self,
@@ -384,54 +386,70 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         mut f: F,
     ) -> Option<(B, NoNeg<Float>)>
     where
-        P: FnMut(&'a T) -> Option<Point<Float>>,
+        P: FnMut(&'a T) -> Option<(Point<Float>, Float)>,
         F: FnMut(&'a T) -> Option<B>,
     {
         let range = range.unwrap();
         let mut best: Option<(B, Float)> = None;
-        let mut best_sqr = range * range;
-        let mut visit = |items: &'a [T], best: &mut Option<(B, Float)>, best_sqr: &mut Float| {
-            for item in items {
-                let Some(p) = pos(item) else {
-                    continue;
-                };
-                let d = (position - p).len_sqr();
-                if d < *best_sqr {
-                    if let Some(other) = f(item) {
-                        *best_sqr = d;
-                        *best = Some((other, d));
+        // distance to the edge of the best item so far
+        let mut best_distance = range;
+        let mut visit =
+            |items: &'a [T], best: &mut Option<(B, Float)>, best_distance: &mut Float| {
+                for item in items {
+                    let Some((p, radius)) = pos(item) else {
+                        continue;
+                    };
+                    // cheap check without a square root first
+                    let reach = *best_distance + radius;
+                    let d_sqr = (position - p).len_sqr();
+                    if d_sqr < reach * reach {
+                        let d = (d_sqr.sqrt() - radius).max(0.);
+                        if d < *best_distance {
+                            if let Some(other) = f(item) {
+                                *best_distance = d;
+                                *best = Some((other, d));
+                            }
+                        }
                     }
                 }
-            }
+            };
+        // a chunk can hold items reaching `extent` out of it
+        let chunk_may_be_closer = |k: &RawChunkIndex, extent: Float, best_distance: Float| {
+            let reach = best_distance + extent;
+            k.distance_sqr::<W, H>(position) < reach * reach
         };
 
         let center = RawChunkIndex::from_position::<W, H>(position);
-        let rings = (range / W.min(H) as Float).ceil() as isize + 1;
+        let side = W.min(H) as Float;
+        let rings = ((range + self.max_extent) / side).ceil() as isize + 1;
         if ((2 * rings + 1) * (2 * rings + 1)) as usize > self.chunks.len() * 2 {
             // sparse world: cheaper to check every stored chunk
             for k in self.sorted_keys() {
-                if k.distance_sqr::<W, H>(position) < best_sqr {
-                    visit(&self.chunks[&k].items, &mut best, &mut best_sqr);
+                let c = &self.chunks[&k];
+                if chunk_may_be_closer(&k, c.extent, best_distance) {
+                    visit(&c.items, &mut best, &mut best_distance);
                 }
             }
         } else {
             for ring in 0..=rings {
                 // every point of ring `ring` is at least `ring - 1` chunks away
-                let bound = (ring - 1).max(0) as Float * W.min(H) as Float;
-                if bound * bound >= best_sqr {
+                let bound = (ring - 1).max(0) as Float * side - self.max_extent;
+                if bound >= best_distance {
                     break;
                 }
                 for k in ring_keys(center, ring) {
                     // cheap bounds check before the hash lookup
-                    if k.distance_sqr::<W, H>(position) < best_sqr {
+                    if chunk_may_be_closer(&k, self.max_extent, best_distance) {
                         if let Some(c) = self.chunks.get(&k) {
-                            visit(&c.items, &mut best, &mut best_sqr);
+                            if chunk_may_be_closer(&k, c.extent, best_distance) {
+                                visit(&c.items, &mut best, &mut best_distance);
+                            }
                         }
                     }
                 }
             }
         }
-        best.map(|(b, d)| (b, NoNeg::wrap(d.sqrt()).unwrap()))
+        best.map(|(b, d)| (b, NoNeg::wrap(d).unwrap()))
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
@@ -661,8 +679,59 @@ mod tests {
                 .map(|i| (i, (p - i.position()).len()))
                 .filter(|(_, d)| *d < range.unwrap())
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            let found = v.find_nearest_filter_map(p, range, |i| Some(i.position()), Some);
+            let found = v.find_nearest_filter_map(p, range, |i| Some((i.position(), 0.)), Some);
             assert_eq!(found.map(|(i, _)| i), expected.map(|(i, _)| i));
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct Disk(Float, Float, Float);
+
+    impl Position for Disk {
+        fn position(&self) -> Point<Float> {
+            (self.0, self.1).into()
+        }
+
+        fn extent(&self) -> Float {
+            self.2
+        }
+    }
+
+    #[test]
+    fn nearest_by_edge_finds_big_items_whose_centers_are_far() {
+        let mut rng = Pcg64::seed_from_u64(5);
+        let items: Vec<Disk> = (0..2000)
+            .map(|_| {
+                let radius = if rng.random_bool(0.05) {
+                    rng.random_range(20. ..150.)
+                } else {
+                    rng.random_range(0. ..3.)
+                };
+                Disk(
+                    rng.random_range(-800. ..800.),
+                    rng.random_range(-800. ..800.),
+                    radius,
+                )
+            })
+            .collect();
+        let v: ChunkedVec<Disk, 64, 64> = items.iter().cloned().collect();
+        let edge = |d: &Disk, p: Point<Float>| ((p - d.position()).len() - d.2).max(0.);
+        for _ in 0..300 {
+            let p: Point<Float> = (
+                rng.random_range(-900. ..900.),
+                rng.random_range(-900. ..900.),
+            )
+                .into();
+            let range = NoNeg::wrap(rng.random_range(1. ..200.)).unwrap();
+            let expected = items
+                .iter()
+                .map(|d| edge(d, p))
+                .filter(|d| *d < range.unwrap())
+                .fold(None, |best: Option<Float>, d| {
+                    Some(best.map_or(d, |b| b.min(d)))
+                });
+            let found = v.find_nearest_filter_map(p, range, |d| Some((d.position(), d.2)), Some);
+            assert_eq!(found.map(|(_, d)| d.unwrap()), expected);
         }
     }
 
