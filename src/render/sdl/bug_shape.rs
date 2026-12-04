@@ -18,8 +18,8 @@ use crate::render::sdl::color_to_sdl2_rgba_color;
 
 /// Segments of a tentacle.
 const TENTACLE_SEGMENTS: usize = 8;
-/// Tentacle length relative to the body length.
-const TENTACLE_LENGTH: Float = 0.9;
+/// Tentacle length relative to the body's size (square root of its area).
+const TENTACLE_LENGTH: Float = 1.35;
 /// Fraction of velocity a tentacle point keeps per frame.
 const TENTACLE_DAMPING: Float = 0.85;
 
@@ -210,7 +210,7 @@ pub(crate) fn draw_bug<T>(
         }
     }
     // the outline extends inwards from the body's edge
-    let width = BODY_OUTLINE_PER_LENGTH * bug.reach();
+    let width = BODY_OUTLINE_PER_SIZE * bug.area().sqrt();
     draw_thick_outline(
         canvas,
         bug,
@@ -222,8 +222,8 @@ pub(crate) fn draw_bug<T>(
     );
 }
 
-/// Selection marker: the bug's outline drawn just outside its body, `0.08 ×` its length thick
-/// (at least a pixel).
+/// Selection marker: the bug's outline drawn just outside its body, thicker for bigger bugs (at
+/// least a pixel).
 pub(crate) fn draw_selection_outline<T>(
     canvas: &mut Canvas<Surface>,
     bug: &Bug<T>,
@@ -231,15 +231,16 @@ pub(crate) fn draw_selection_outline<T>(
     scale: Float,
     color: Color,
 ) {
-    let width = SELECTION_OUTLINE_PER_LENGTH * bug.reach();
+    let width = SELECTION_OUTLINE_PER_SIZE * bug.area().sqrt();
     // the middle of the line is half its width outside the body
     draw_thick_outline(canvas, bug, width / 2., width, transformation, scale, color);
 }
 
-/// Thickness of the selection outline per unit of the bug's length.
-const SELECTION_OUTLINE_PER_LENGTH: Float = 0.08;
-/// Thickness of the body outline per unit of the bug's length (half of the selection's).
-const BODY_OUTLINE_PER_LENGTH: Float = SELECTION_OUTLINE_PER_LENGTH / 2.;
+/// Thickness of the selection outline per unit of the square root of the body area (the same for
+/// every proportion; a founder's is ~1).
+const SELECTION_OUTLINE_PER_SIZE: Float = 0.06;
+/// Thickness of the body outline (half of the selection's).
+const BODY_OUTLINE_PER_SIZE: Float = SELECTION_OUTLINE_PER_SIZE / 2.;
 
 /// Draws the outline of `bug`'s body grown by `offset` (negative: shrunk) as a line `width` thick
 /// (world units, at least a pixel).
@@ -304,32 +305,51 @@ fn draw_decoration<T>(
     let side = V2::new(-heading.y, heading.x);
     let position: V2 = bug.position().into();
     let (l, w) = (bug.half_length(), bug.half_width());
+    // decorations are sized by the body's size, whatever its proportions (a founder's is ~16)
+    let size = bug.area().sqrt();
     let px = |p: V2| to_screen(transformation, p);
 
     match bug.decoration() {
         Decoration::None => {}
         Decoration::Hairs => {
-            // short hairs evenly distributed along the outline, swaying a little
+            // short hairs evenly spaced along the outline (by length), swaying a little
             let core = shape.with_radius(0.);
-            let points = shape.outline(3);
-            let step = (points.len() / 24).max(1);
-            for (i, p) in points.iter().enumerate().step_by(step) {
+            let outline = shape.outline(3);
+            let n = outline.len();
+            let perimeter: Float = (0..n)
+                .map(|i| (outline[(i + 1) % n] - outline[i]).len())
+                .sum();
+            let spacing = 0.3 * size;
+            let count = ((perimeter / spacing) as usize).max(4);
+            let step = perimeter / count as Float;
+            let mut hairs = Vec::with_capacity(count);
+            let (mut walked, mut next) = (0., step / 2.);
+            for i in 0..n {
+                let (a, b) = (outline[i], outline[(i + 1) % n]);
+                let len = (b - a).len();
+                while next <= walked + len && hairs.len() < count {
+                    hairs.push(a + (b - a) * ((next - walked) / len));
+                    next += step;
+                }
+                walked += len;
+            }
+            for (i, p) in hairs.iter().enumerate() {
                 let normal = point_separation(&core, *p, heading).normal;
                 let sway = side * ((phase + i as Float).sin() * 0.25);
-                let tip = *p + (normal + sway) * (0.35 * w);
+                let tip = *p + (normal + sway) * (0.13 * size);
                 line(canvas, px(*p), px(tip), 1., dark);
             }
         }
         Decoration::Flagellum => {
             // a whip behind the body, waving
             let base = position - heading * l;
-            let length = 1.2 * l;
+            let length = 0.9 * size;
             let segments = 12;
-            let width = (0.15 * w * scale).max(1.);
+            let width = (0.056 * size * scale).max(1.);
             let mut previous = base;
             for i in 1..=segments {
                 let t = i as Float / segments as Float;
-                let wave = (phase * 2. - t * 7.).sin() * 0.35 * w * t;
+                let wave = (phase * 2. - t * 7.).sin() * 0.13 * size * t;
                 let p = base - heading * (length * t) + side * wave;
                 line(canvas, px(previous), px(p), width * (1. - 0.6 * t), dark);
                 previous = p;
@@ -342,7 +362,7 @@ fn draw_decoration<T>(
                 position - heading * l,
                 position - heading * (0.8 * l) - side * (0.5 * w),
             ];
-            let segment = 2. * l * TENTACLE_LENGTH / TENTACLE_SEGMENTS as Float;
+            let segment = size * TENTACLE_LENGTH / TENTACLE_SEGMENTS as Float;
             let mut all = state.tentacles.borrow_mut();
             let tentacles = all.entry(bug.id()).or_insert_with(|| Tentacles {
                 ropes: anchors
@@ -352,9 +372,9 @@ fn draw_decoration<T>(
                 frame,
             });
             tentacles.frame = frame;
-            let width = (0.12 * w * scale).max(1.);
+            let width = (0.045 * size * scale).max(1.);
             for (k, (rope, anchor)) in tentacles.ropes.iter_mut().zip(anchors).enumerate() {
-                let sway = side * ((phase + k as Float * 2.).sin() * 0.02 * w);
+                let sway = side * ((phase + k as Float * 2.).sin() * 0.0075 * size);
                 rope.step(anchor, segment, sway);
                 for (i, pair) in rope.points.windows(2).enumerate() {
                     let t = i as Float / TENTACLE_SEGMENTS as Float;

@@ -706,6 +706,11 @@ impl<T> Bug<T> {
         self.half_length() * self.phenotype.aspect
     }
 
+    /// Area of the body's outline.
+    pub fn area(&self) -> Float {
+        self.phenotype.geometry.area * self.half_length * self.half_length
+    }
+
     /// How far the body reaches from the position along its longer axis.
     pub fn reach(&self) -> Float {
         self.half_length() * self.phenotype.aspect.max(1.)
