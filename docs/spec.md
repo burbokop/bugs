@@ -216,8 +216,12 @@ The inspiration for this feature comes from several problems. First one is that,
 
 **Kinematics** (`lib/src/physics.rs`). Bugs and food have a position, a velocity and a mass: a bug's body, embryo and pending expelled resources, a food item's amount.
 - Drag is `-c v` with `c = 120 × size` for bugs and `0.7 × radius` for food. It is integrated exactly (exponential relaxation), which stays stable for long steps.
-- Bugs move by thrust: the brain's velocity output is the terminal velocity of the thrust (so ATP costs per distance stay as before). Rotation works the same way with a torque towards the wanted angular velocity, relaxing at the same rate.
+- Bugs move by thrust: the brain's velocity output is the terminal velocity of the thrust (so ATP costs per distance stay as before).
 - The wanted angular velocity is `2 × the remaining turn` (per second), capped by the rotation velocity output (`ROTATION_GAIN`). It used to be `0.1 ×`: with inertia and a bug that keeps moving, such a slow turn makes it circle around food beside it instead of reaching it.
+- Rotation is driven by a torque. The moment of inertia is mass × the squared radius of gyration of the body shape (computed from its outline), so it grows with fill, size and length, and a rounded rectangle is harder to turn than a diamond. The rotational drag depends on the geometry only (`120 × size ×` the squared radius of gyration).
+- A bug applies the torque which reaches the wanted angular velocity within 0.2 s (`ROTATION_RESPONSE_TIME`) and holds it against drag, so all bugs are equally agile but heavier ones need more torque. Within one step the angular velocity may reach the wanted one but not pass it, so long steps don't oscillate.
+- The torque's work (`|torque × angle|`) costs `1e-7` ATP per unit (`ROTATION_ATP_PER_WORK`); without enough ATP the torque is scaled down. A turn of ~1 rad in 1 s costs: size 0.5 capsule 0.00007, size 1 capsule 0.00058 (0.00074 when full), size 1 diamond 0.00044, size 1 rounded rectangle 0.00067, size 2 capsule 0.0047. It used to be `0.0005 × size` per radian regardless of mass, shape and speed. Big bugs pay for agility roughly with size³, small ones turn almost for free.
+- Measured on a fixed world (`fixed world 30 steps` benchmark, the same bugs and food in both versions) the torque based rotation costs no measurable time (within ±1.5%). Populations of the default preset grow as before.
 - Collisions don't spin objects.
 
 **Physics pass** (`lib/src/environment/physics_pass.rs`), at the end of every step, after requests:
