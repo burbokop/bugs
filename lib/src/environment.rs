@@ -1484,7 +1484,10 @@ mod calibration {
         for bug in env.bugs() {
             shapes[bug.body_shape().index()] += 1;
             let a = bug.aspect();
-            aspects[[0.25, 0.6, 1. / 0.6, 4.].iter().filter(|x| a >= **x).count()] += 1;
+            aspects[[0.25, 0.6, 1. / 0.6, 4.]
+                .iter()
+                .filter(|x| a >= **x)
+                .count()] += 1;
         }
         let shapes = BodyShape::ALL
             .iter()
