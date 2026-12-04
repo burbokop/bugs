@@ -455,7 +455,7 @@ fn founder_metabolism() -> Vec<(usize, Float)> {
 /// Vision arc check of the nearest searches, precomputed once per search.
 struct VisionTest {
     position: Point<Float>,
-    full_circle: bool,
+    half_arc: Float,
     arc: Range<Angle<Float>>,
 }
 
@@ -467,7 +467,7 @@ impl VisionTest {
     ) -> Self {
         Self {
             position,
-            full_circle: vision_half_arc == DeltaAngle::from_radians(noneg_float(PI)),
+            half_arc: vision_half_arc.unwrap().radians(),
             arc: Range {
                 start: vision_rotation - vision_half_arc.unwrap(),
                 end: vision_rotation + vision_half_arc.unwrap(),
@@ -475,13 +475,27 @@ impl VisionTest {
         }
     }
 
-    /// Whether the direction to `other` is within the vision arc (needs an `atan2`).
+    /// Whether any part of a circle at `other` of `radius` is within the vision arc (needs an
+    /// `atan2`).
     #[inline]
-    fn in_arc(&self, other: Point<Float>) -> bool {
-        self.full_circle
-            || (other - self.position)
-                .angle()
-                .is_contained_in(self.arc.clone())
+    fn in_arc(&self, other: Point<Float>, radius: Float) -> bool {
+        if self.half_arc >= PI {
+            return true;
+        }
+        let to_other = other - self.position;
+        let distance = to_other.len();
+        if distance <= radius {
+            return true;
+        }
+        // the circle is seen under this angle from its center direction
+        let widen = (radius / distance).asin();
+        if self.half_arc + widen >= PI {
+            return true;
+        }
+        to_other.angle().is_contained_in(Range {
+            start: self.arc.start - DeltaAngle::from_radians(widen),
+            end: self.arc.end + DeltaAngle::from_radians(widen),
+        })
     }
 }
 
@@ -850,12 +864,16 @@ impl<T> Environment<T> {
         filter: impl Fn(&Food) -> bool,
     ) -> Option<(&Food, NoNeg<Float>)> {
         let vision = VisionTest::new(position, vision_rotation, vision_half_arc);
-        // the distance is checked by the search first, then the filter, then the arc
+        // food is seen by its edge: the distance is checked by the search first, then the
+        // filter, then the arc
         self.food.find_nearest_filter_map(
             position,
             range,
-            |food| Some(food.position()),
-            |food| (filter(food) && vision.in_arc(food.position())).then_some(food),
+            |food| Some((food.position(), food.radius().unwrap())),
+            |food| {
+                (filter(food) && vision.in_arc(food.position(), food.radius().unwrap()))
+                    .then_some(food)
+            },
         )
     }
 
@@ -870,12 +888,13 @@ impl<T> Environment<T> {
         self.bugs.find_nearest_filter_map(
             position,
             range,
-            // `try_borrow` skips the bug that is searching (mutably borrowed)
-            |x| x.try_borrow().ok().map(|other| other.position()),
+            // `try_borrow` skips the bug that is searching (mutably borrowed). Bugs are seen by
+            // their centers (bug chunks don't track how far bugs reach).
+            |x| x.try_borrow().ok().map(|other| (other.position(), 0.)),
             |x| {
                 x.try_borrow()
                     .ok()
-                    .filter(|other| vision.in_arc(other.position()))
+                    .filter(|other| vision.in_arc(other.position(), 0.))
             },
         )
     }
@@ -1301,6 +1320,40 @@ mod tests {
             "visual circles overlap by {}",
             -gap
         );
+    }
+
+    #[test]
+    fn bugs_see_big_food_by_its_edge() {
+        let mut chromosome = founder_chromosome(&[]);
+        // vision range 200, half arc ~1.93 rad (~110°)
+        chromosome.genes[genome::body::VISION_RANGE] = 2.;
+        let bug = Bug::give_birth_to_founder(
+            &mut 0,
+            SpeciesTags::default(),
+            chromosome,
+            (0., 0.).into(),
+            Angle::from_radians(0.),
+            StaticTimePoint::default(),
+        );
+        let range = bug.vision_range().unwrap();
+        let sees = |center: (Float, Float), amount: Float| {
+            let env = food_env(vec![(
+                center.0,
+                center.1,
+                Resource::Hydrocarbon,
+                amount,
+                None,
+            )]);
+            bug.find_nearest_food_in_vision_arc(&env).is_some()
+        };
+        let radius = |amount| food_radius(noneg_float(amount)).unwrap();
+        // the center is out of range, the edge is not
+        assert!(sees((range + radius(400.) - 5., 0.), 400.));
+        assert!(!sees((range + radius(400.) + 5., 0.), 400.));
+        // the center is out of the vision arc (to the side), part of the food is in it
+        // (at ~130°)
+        assert!(sees((-40., 48.), 400.));
+        assert!(!sees((-40., 48.), 1.));
     }
 
     #[test]
