@@ -206,6 +206,35 @@ pub(crate) fn draw_bug<T>(
     polygon(canvas, &outline_points, None, Some(outline));
 }
 
+/// Selection marker: the bug's outline drawn just outside its body, `0.08 ×` its length thick
+/// (at least a pixel).
+pub(crate) fn draw_selection_outline<T>(
+    canvas: &mut Canvas<Surface>,
+    bug: &Bug<T>,
+    transformation: &Matrix<Float>,
+    scale: Float,
+    color: Color,
+) {
+    let width = 0.08 * bug.reach();
+    let shape = bug.hit_shape();
+    // the middle of the line is half its width outside the body
+    let outline: Vec<V2> = shape
+        .with_radius(shape.radius + width / 2.)
+        .outline(((bug.bounding_radius() * scale / 6.) as usize).clamp(2, 8))
+        .into_iter()
+        .map(|p| to_screen(transformation, p))
+        .collect();
+    let pixels = (width * scale).max(1.);
+    for i in 0..outline.len() {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+        line(canvas, a, b, pixels, color);
+        if pixels > 2. {
+            // round joints, so segments of a thick outline don't leave gaps
+            let _ = canvas.filled_circle(a.x as i16, a.y as i16, (pixels / 2.) as i16, color);
+        }
+    }
+}
+
 fn draw_decoration<T>(
     canvas: &mut Canvas<Surface>,
     state: &DecorationState,
