@@ -12,6 +12,7 @@ pub mod genome;
 pub mod math;
 pub mod range;
 pub mod resources;
+pub mod shape;
 pub mod species;
 pub mod time_point;
 pub mod utils;
