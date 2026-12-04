@@ -12,7 +12,7 @@ use crate::color::Color;
 use crate::genome::{self, body};
 use crate::physics;
 use crate::resources::{Resource, ResourceMap, RECIPES, RECIPE_COUNT, RECIPE_HEAT_PER_UNIT};
-use crate::shape::{BodyShape, Decoration, RoundedPolygon, V2};
+use crate::shape::{BodyGeometry, BodyShape, Decoration, RoundedPolygon, V2};
 use crate::species::{Member, Signature, SpeciesTags, Traits};
 use crate::{
     brain::{self, Brain, VerboseOutput},
@@ -55,11 +55,20 @@ pub mod physiology {
     /// Wanted angular velocity per radian of the remaining turn (capped by the rotation velocity
     /// output). With a slower turn, bugs moving forward circle around food beside them.
     pub const ROTATION_GAIN: Float = 2.;
-    pub const MOTION_ATP_PER_DISTANCE_PER_SIZE: NoNeg<Float> = noneg_float(0.0005);
-    /// ATP per unit of work done by the turning torque (|torque × angle|). A capsule of size 1
-    /// turning steadily at 1 rad/s pays ~0.0005 ATP per radian. Bigger, heavier and longer bugs
-    /// pay more: the drag torque grows with size³, the inertia with mass × length².
-    pub const ROTATION_ATP_PER_WORK: Float = 1e-7;
+    /// ATP per unit of work done by the thrust (|force × distance|). A founder (size 1) cruising
+    /// at 5 per second pays ~0.0006 ATP per unit of distance. Faster motion and more drag
+    /// (wider, blunter bodies) cost more per distance.
+    pub const MOTION_ATP_PER_WORK: Float = 1e-6;
+    /// The largest thrust per unit of size (muscle). A founder's top speed is ~7 per second,
+    /// slender and pointed bodies are faster, wide and blunt ones slower.
+    pub const MAX_THRUST_PER_SIZE: Float = 840.;
+    /// A bug applies the thrust which reaches the wanted velocity within about this time (if its
+    /// muscles can).
+    pub const MOTION_RESPONSE_TIME: Float = 0.3;
+    /// ATP per unit of work done by the turning torque (|torque × angle|). A founder (size 1)
+    /// turning steadily at 1 rad/s pays ~0.0006 ATP per radian. Bigger, heavier, longer and
+    /// more elongated bugs pay more.
+    pub const ROTATION_ATP_PER_WORK: Float = 1.15e-7;
     /// A bug applies the torque which reaches the wanted angular velocity within about this time,
     /// regardless of its inertia (so heavier bugs need more torque to turn as fast).
     pub const ROTATION_RESPONSE_TIME: Float = 0.2;
@@ -91,14 +100,15 @@ pub mod physiology {
     /// Smallest pellet, so tiny bugs don't drop crumbs every step.
     pub const MIN_PELLET: NoNeg<Float> = noneg_float(0.05);
 
-    /// Half of the body length per unit of size. The body (hit box) spans this much forward and
-    /// backward from the bug's position.
-    pub const BODY_HALF_LENGTH_PER_SIZE: Float = 12.;
-    /// Half of the body width per unit of size.
-    pub const BODY_HALF_WIDTH_PER_SIZE: Float = 6.;
-    /// The collision shape is the hit box shrunk by this fraction of the half width, so a bug
-    /// resting against food or another bug still touches it with its hit box.
-    pub const COLLISION_MARGIN_PER_HALF_WIDTH: Float = 0.2;
+    /// Body area per unit of growth: protein pays for area, whatever the shape and proportions.
+    /// Calibrated so a founder (a capsule half as wide as long, growth 10) is 24 long.
+    pub const AREA_PER_GROWTH: Float = 25.64;
+    /// Body proportions (half width / half length) are `2^gene`, with the gene clamped to
+    /// `-MAX_ASPECT_GENE..MAX_ASPECT_GENE` (from 4 times longer than wide to 4 times wider).
+    pub const MAX_ASPECT_GENE: Float = 2.;
+    /// The collision shape is the hit box shrunk by this fraction of the shorter half axis, so a
+    /// bug resting against food or another bug still touches it with its hit box.
+    pub const COLLISION_MARGIN_PER_HALF_AXIS: Float = 0.2;
 }
 
 use physiology::*;
@@ -266,6 +276,10 @@ struct Phenotype {
     diet_mask: u8,
     body_shape: BodyShape,
     decoration: Decoration,
+    /// Half width / half length.
+    aspect: Float,
+    /// Of the body shape with these proportions, for half length 1.
+    geometry: BodyGeometry,
 }
 
 impl Phenotype {
@@ -300,6 +314,8 @@ impl Phenotype {
         };
 
         let newborn_growth = g(body::NEWBORN_SIZE) * NEWBORN_GROWTH_PER_GENE;
+        let body_shape = BodyShape::ALL[argmax(&genes[body::SHAPE])];
+        let aspect = 2f64.powf(genes[body::ASPECT].clamp(-MAX_ASPECT_GENE, MAX_ASPECT_GENE));
 
         Self {
             max_age,
@@ -327,8 +343,10 @@ impl Phenotype {
             enzymes: std::array::from_fn(|i| ability(body::ENZYME.start + i)),
             drain_strength: ability(body::DRAIN),
             // disabled abilities cost nothing
-            body_shape: BodyShape::ALL[argmax(&genes[body::SHAPE])],
+            body_shape,
             decoration: Decoration::ALL[argmax(&genes[body::DECORATION])],
+            aspect,
+            geometry: BodyGeometry::new(body_shape, aspect),
             diet_mask: (0..Resource::COUNT).fold(0, |mask, i| {
                 mask | (((ability(body::CONSUMPTION.start + i) > noneg_float(0.)) as u8) << i)
             }),
@@ -402,6 +420,9 @@ pub struct Bug<T> {
     /// Unit vector of `rotation` (cached).
     #[serde(skip)]
     heading: V2,
+    /// Cached, see [`Self::half_length`].
+    #[serde(skip)]
+    half_length: Float,
     /// Max amount of each resource to eat during the current step.
     #[serde(skip)]
     eat_budget: ResourceMap,
@@ -513,7 +534,7 @@ impl<T> Bug<T> {
         birth_instant: T,
     ) -> Self {
         let features = GeneticFeatures::from_chromosome(&chromosome);
-        Self {
+        let mut bug = Self {
             id,
             species,
             crc: chromosome.genes.iter().sum(),
@@ -528,6 +549,7 @@ impl<T> Bug<T> {
             velocity: V2::ZERO,
             angular_velocity: 0.,
             heading: V2::new(rotation.cos(), rotation.sin()),
+            half_length: 0.,
             eat_budget: Default::default(),
             drain_budget: noneg_float(0.),
             target_speed: 0.,
@@ -540,7 +562,9 @@ impl<T> Bug<T> {
             drained: Default::default(),
             drain_link: None,
             peak_growth: body.growth,
-        }
+        };
+        bug.refresh_dimensions();
+        bug
     }
 
     pub fn id(&self) -> usize {
@@ -573,6 +597,7 @@ impl<T> Bug<T> {
         self.signature = features.signature;
         self.brain = features.brain;
         self.phenotype = features.phenotype;
+        self.refresh_dimensions();
     }
 
     pub fn brain(&self) -> &Brain {
@@ -628,13 +653,31 @@ impl<T> Bug<T> {
         self.phenotype.decoration
     }
 
+    /// Half width / half length (from 1/4 to 4).
+    pub fn aspect(&self) -> Float {
+        self.phenotype.aspect
+    }
+
     /// Half of the body length: the distance from the position to the front (and the back).
+    /// The body area is proportional to growth.
     pub fn half_length(&self) -> Float {
-        BODY_HALF_LENGTH_PER_SIZE * self.size().unwrap()
+        self.half_length
+    }
+
+    /// Recomputes the cached [`Self::half_length`]. Must be called whenever growth or the
+    /// phenotype changes.
+    fn refresh_dimensions(&mut self) {
+        self.half_length =
+            (self.body.growth.unwrap() * AREA_PER_GROWTH / self.phenotype.geometry.area).sqrt();
     }
 
     pub fn half_width(&self) -> Float {
-        BODY_HALF_WIDTH_PER_SIZE * self.size().unwrap()
+        self.half_length() * self.phenotype.aspect
+    }
+
+    /// How far the body reaches from the position along its longer axis.
+    pub fn reach(&self) -> Float {
+        self.half_length() * self.phenotype.aspect.max(1.)
     }
 
     /// The body relative to the bug's position, facing +x.
@@ -652,7 +695,7 @@ impl<T> Bug<T> {
 
     /// How much smaller (in rounding radius) the collision shape is than [`Self::hit_shape`].
     pub(crate) fn collision_margin(&self) -> Float {
-        COLLISION_MARGIN_PER_HALF_WIDTH * self.half_width()
+        COLLISION_MARGIN_PER_HALF_AXIS * self.half_length() * self.phenotype.aspect.min(1.)
     }
 
     /// Unit vector of the heading.
@@ -660,66 +703,86 @@ impl<T> Bug<T> {
         self.heading
     }
 
-    /// Squared radius of gyration of the body: inertia per unit of mass.
-    fn gyration_radius_sqr(&self) -> Float {
-        static UNIT: std::sync::LazyLock<[Float; BodyShape::COUNT]> =
-            std::sync::LazyLock::new(|| {
-                BodyShape::ALL.map(|s| {
-                    s.unit_gyration_radius_sqr(BODY_HALF_WIDTH_PER_SIZE / BODY_HALF_LENGTH_PER_SIZE)
-                })
-            });
-        let l = self.half_length();
-        UNIT[self.body_shape().index()] * l * l
-    }
-
-    /// Moment of inertia: mass times the squared radius of gyration of the body shape.
+    /// Moment of inertia: mass times the squared radius of gyration of the body.
     pub fn moment_of_inertia(&self) -> Float {
-        self.mass() * self.gyration_radius_sqr()
+        let l = self.half_length();
+        self.mass() * self.phenotype.geometry.gyration_radius_sqr * l * l
     }
 
-    /// Moves the bug for `dt` seconds under its thrust, torque and drag. The torque is the one
-    /// reaching the wanted angular velocity within [`physiology::ROTATION_RESPONSE_TIME`] and
-    /// keeping it against drag; its work is paid with ATP (less ATP, less torque).
+    /// Pays `cost` ATP for motion during a step of `dt` seconds. Returns the paid fraction.
+    fn pay_for_motion(&mut self, cost: Float, dt: Float) -> Float {
+        let mut log = ReactorLog::default();
+        let paid = self.spend_atp(NoNeg::wrap(cost).unwrap(), &mut log);
+        // logs of the step are per second already
+        self.last_reactor_log.atp_spent += log.atp_spent / dt;
+        self.last_reactor_log.heat += log.heat / dt;
+        paid
+    }
+
+    /// Moves the bug for `dt` seconds. Its muscles drive it towards the wanted speed along the
+    /// heading and the wanted angular velocity (see [`physics::drive`]) against drag, which
+    /// depends on the body geometry: forward drag on the front, sideways drag on the sides.
+    /// The thrust is limited by the size. The work of thrust and torque is paid with ATP (less
+    /// ATP, less force).
     pub(crate) fn integrate(&mut self, dt: Float) {
         let (mass, size) = (self.mass(), self.size().unwrap());
-        let relaxation = physics::Relaxation::new(physics::BUG_DRAG_PER_SIZE * size / mass, dt);
-        let (velocity, displacement) =
-            relaxation.apply(self.velocity, self.heading * self.target_speed);
-        self.velocity = velocity;
-        self.position = (V2::from(self.position) + displacement).into();
-
-        // inertia and drag spread over the body the same way (its radius of gyration)
-        let gyration = self.gyration_radius_sqr();
-        let (inertia, drag) = (
-            mass * gyration,
-            physics::BUG_DRAG_PER_SIZE * size * gyration,
+        let l = self.half_length();
+        let g = self.phenotype.geometry;
+        let (forward_drag, side_drag) = (
+            physics::BODY_DRAG * g.forward_drag * l,
+            physics::BODY_DRAG * g.side_drag * l,
         );
+        if forward_drag <= 0. || side_drag <= 0. {
+            return;
+        }
+
+        /* along the heading and sideways */
+        let (heading, side) = (self.heading, V2::new(-self.heading.y, self.heading.x));
+        let (forward_v, side_v) = (self.velocity.dot(heading), self.velocity.dot(side));
+        let forward = physics::Relaxation::new(forward_drag / mass, dt);
+        let wanted_thrust = physics::drive(
+            forward_v,
+            self.target_speed,
+            forward_drag,
+            mass,
+            MOTION_RESPONSE_TIME,
+            MAX_THRUST_PER_SIZE * size,
+            dt,
+        );
+        let thrust = if wanted_thrust != 0. {
+            let (_, distance) = forward.apply_scalar(forward_v, wanted_thrust / forward_drag);
+            wanted_thrust
+                * self.pay_for_motion(MOTION_ATP_PER_WORK * (wanted_thrust * distance).abs(), dt)
+        } else {
+            0.
+        };
+        let (forward_v, forward_d) = forward.apply_scalar(forward_v, thrust / forward_drag);
+        let (side_v, side_d) =
+            physics::Relaxation::new(side_drag / mass, dt).apply_scalar(side_v, 0.);
+        self.velocity = heading * forward_v + side * side_v;
+        self.position = (V2::from(self.position) + heading * forward_d + side * side_d).into();
+
+        /* rotation */
+        let inertia = mass * g.gyration_radius_sqr * l * l;
+        let drag = physics::BODY_DRAG * g.rotation_drag * l * l * l;
         if drag <= 0. {
             return;
         }
-        // with a constant torque the angular velocity relaxes towards `torque / drag`
         let rotation = physics::Relaxation::new(drag / inertia, dt);
-        let (w0, wanted) = (self.angular_velocity, self.target_angular_velocity);
-        let k = drag / inertia;
-        let mut wanted_torque = drag * wanted + inertia * (wanted - w0) / ROTATION_RESPONSE_TIME;
-        // within one step the angular velocity may reach the wanted one, but not pass it (long
-        // steps would oscillate otherwise)
-        let reach = 1. - (-k * dt).exp();
-        if reach > 0. {
-            let limit = drag * (w0 + (wanted - w0) / reach);
-            if (wanted >= w0 && wanted_torque > limit) || (wanted < w0 && wanted_torque < limit) {
-                wanted_torque = limit;
-            }
-        }
+        let w0 = self.angular_velocity;
+        let wanted_torque = physics::drive(
+            w0,
+            self.target_angular_velocity,
+            drag,
+            inertia,
+            ROTATION_RESPONSE_TIME,
+            Float::INFINITY,
+            dt,
+        );
         let torque = if wanted_torque != 0. {
             let (_, turn) = rotation.apply_scalar(w0, wanted_torque / drag);
-            let cost = ROTATION_ATP_PER_WORK * (wanted_torque * turn).abs();
-            let mut log = ReactorLog::default();
-            let paid = self.spend_atp(NoNeg::wrap(cost).unwrap(), &mut log);
-            // logs of the step are per second already
-            self.last_reactor_log.atp_spent += log.atp_spent / dt;
-            self.last_reactor_log.heat += log.heat / dt;
-            wanted_torque * paid
+            wanted_torque
+                * self.pay_for_motion(ROTATION_ATP_PER_WORK * (wanted_torque * turn).abs(), dt)
         } else {
             0.
         };
@@ -993,6 +1056,7 @@ impl<T> Bug<T> {
             drained.add_map(&embryo.body.drain(share(embryo_total)));
         }
         let taken = drained.total();
+        self.refresh_dimensions();
         self.drained.add_map(&drained);
         self.expelled.add_map(&drained);
         taken
@@ -1142,7 +1206,7 @@ impl<T> Bug<T> {
         }
 
         // what the bug sees only feeds its brain: eating and draining work by touch
-        let reach = noneg_float(self.half_length());
+        let reach = noneg_float(self.reach());
         let nearest_food = self
             .find_nearest_food_in_vision_arc(env)
             .map(|(food, dst)| brain::FoodInfo {
@@ -1158,7 +1222,7 @@ impl<T> Bug<T> {
                     dst,
                     direction: self.direction_to_bug(&bug),
                     color: bug.color().clone(),
-                    relative_radius: relative(noneg_float(bug.half_length()), reach),
+                    relative_radius: relative(noneg_float(bug.reach()), reach),
                     shape: bug.body_shape(),
                     decoration: bug.decoration(),
                 });
@@ -1218,6 +1282,7 @@ impl<T> Bug<T> {
                 self.body.growth
             };
             self.body.growth = self.body.growth.limited_sub(burn);
+            self.refresh_dimensions();
             log.starvation += burn.unwrap();
             log.heat += burn.unwrap();
         }
@@ -1238,17 +1303,8 @@ impl<T> Bug<T> {
             };
         }
 
-        /* motion: a thrust force along the heading. Its terminal velocity is the wanted one */
-        {
-            let wanted = brain_output.velocity;
-            let paid = self.spend_atp(
-                (wanted * dt.as_secs_f64()).abs_as_noneg()
-                    * MOTION_ATP_PER_DISTANCE_PER_SIZE
-                    * size,
-                &mut log,
-            );
-            self.target_speed = wanted * paid;
-        }
+        /* motion: the thrust (and its ATP) is computed in `integrate` */
+        self.target_speed = brain_output.velocity;
 
         /* growth investment */
         {
@@ -1260,6 +1316,7 @@ impl<T> Bug<T> {
                 .resources
                 .take(Resource::Protein, if wanted < room { wanted } else { room });
             self.body.growth += taken * keep;
+            self.refresh_dimensions();
             if self.body.growth > self.peak_growth {
                 self.peak_growth = self.body.growth;
             }
@@ -1627,9 +1684,22 @@ mod tests {
         dt: Float,
         steps: usize,
     ) -> (Float, Vec<Float>) {
+        turn_with_aspect(size_gene, fill, shape, 0., wanted, dt, steps)
+    }
+
+    fn turn_with_aspect(
+        size_gene: Float,
+        fill: Float,
+        shape: BodyShape,
+        aspect_gene: Float,
+        wanted: Float,
+        dt: Float,
+        steps: usize,
+    ) -> (Float, Vec<Float>) {
         let mut genes = vec![0.; genome::LEN];
         genes[body::SIZE] = size_gene;
         genes[body::SHAPE.start + shape.index()] = 1.;
+        genes[body::ASPECT] = aspect_gene;
         let growth = noneg_float(size_gene * 10.);
         let capacity = capacity_of_growth(growth);
         let mut bug = Bug::give_birth(
@@ -1667,16 +1737,18 @@ mod tests {
         let cost = |size, fill, shape| turn(size, fill, shape, 1., 1. / 30., 30).0;
         let small = cost(0.5, 0., BodyShape::Capsule);
         let big = cost(1., 0., BodyShape::Capsule);
-        // drag torque grows with size³ and inertia with mass × length², mass with size
-        assert!(big > small * 6., "{small} {big}");
+        // the area grows with growth, so lengths with its square root: the drag torque (and the
+        // cost) with growth^1.5
+        assert!(big > small * 2.5, "{small} {big}");
         assert!(
             cost(1., 0.8, BodyShape::Capsule) > big,
             "a full bug is heavier"
         );
-        assert!(
-            cost(1., 0., BodyShape::RoundedRect) > cost(1., 0., BodyShape::Diamond),
-            "a rectangle has more inertia than a diamond"
-        );
+        // protein pays for area: at equal area, elongated bodies turn harder than round ones
+        let with_aspect =
+            |gene| turn_with_aspect(1., 0., BodyShape::RoundedRect, gene, 1., 1. / 30., 30).0;
+        assert!(with_aspect(-2.) > 2. * with_aspect(0.));
+        assert!(with_aspect(2.) > 2. * with_aspect(0.));
         // everybody reaches the wanted angular velocity
         for (size, fill) in [(0.5, 0.), (1., 0.8)] {
             let (_, w) = turn(size, fill, BodyShape::Capsule, 1., 1. / 30., 60);

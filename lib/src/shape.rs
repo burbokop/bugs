@@ -284,22 +284,25 @@ impl BodyShape {
         }
     }
 
-    /// Squared radius of gyration of this shape with half length 1 (and the half width bugs have,
-    /// `half_width_ratio` of the half length). Scales with the square of the half length.
-    pub fn unit_gyration_radius_sqr(self, half_width_ratio: Float) -> Float {
-        self.polygon(1., half_width_ratio).gyration_radius_sqr(16)
-    }
-
-    /// Outline of a body which spans `-half_length..half_length` along x and
-    /// `-half_width..half_width` along y (`half_width <= half_length`).
+    /// Outline of a body which spans `-half_length..half_length` along x (the heading) and
+    /// `-half_width..half_width` along y. Any proportions work: capsules and hexagons wider than
+    /// long lie across the heading.
     pub fn polygon(self, half_length: Float, half_width: Float) -> RoundedPolygon {
         let (l, w) = (half_length, half_width);
+        let short = l.min(w);
         match self {
             BodyShape::Capsule => {
-                RoundedPolygon::new(&[V2::new(-(l - w), 0.), V2::new(l - w, 0.)], w)
+                let r = short;
+                if (l - w).abs() < 1e-9 * l.max(w) {
+                    RoundedPolygon::circle(V2::ZERO, r)
+                } else if w < l {
+                    RoundedPolygon::new(&[V2::new(-(l - r), 0.), V2::new(l - r, 0.)], r)
+                } else {
+                    RoundedPolygon::new(&[V2::new(0., -(w - r)), V2::new(0., w - r)], r)
+                }
             }
             BodyShape::PointyCapsule => {
-                let r = 0.35 * w;
+                let r = 0.35 * short;
                 let (a, b) = (l - r, w - r);
                 RoundedPolygon::new(
                     &[
@@ -314,7 +317,7 @@ impl BodyShape {
                 )
             }
             BodyShape::RoundedRect => {
-                let r = 0.4 * w;
+                let r = 0.4 * short;
                 let (a, b) = (l - r, w - r);
                 RoundedPolygon::new(
                     &[
@@ -327,23 +330,27 @@ impl BodyShape {
                 )
             }
             BodyShape::Hexagon => {
-                let r = 0.3 * w;
-                let (a, b) = (l - r, w - r);
+                let r = 0.3 * short;
+                // pointed ends on the long axis
+                let (a, b) = (l.max(w) - r, short - r);
                 let c = a - 0.8 * b;
-                RoundedPolygon::new(
-                    &[
-                        V2::new(a, 0.),
-                        V2::new(c, b),
-                        V2::new(-c, b),
-                        V2::new(-a, 0.),
-                        V2::new(-c, -b),
-                        V2::new(c, -b),
-                    ],
-                    r,
-                )
+                let hexagon = [
+                    V2::new(a, 0.),
+                    V2::new(c, b),
+                    V2::new(-c, b),
+                    V2::new(-a, 0.),
+                    V2::new(-c, -b),
+                    V2::new(c, -b),
+                ];
+                if w <= l {
+                    RoundedPolygon::new(&hexagon, r)
+                } else {
+                    // rotated by 90°, still counter clockwise
+                    RoundedPolygon::new(&hexagon.map(|v| V2::new(-v.y, v.x)), r)
+                }
             }
             BodyShape::Diamond => {
-                let r = 0.3 * w;
+                let r = 0.3 * short;
                 let (a, b) = (l - r, w - r);
                 RoundedPolygon::new(
                     &[
@@ -355,6 +362,74 @@ impl BodyShape {
                     r,
                 )
             }
+        }
+    }
+}
+
+/// Physical properties of a body shape with given proportions, for half length 1. They scale
+/// with the half length `L`: area and squared radius of gyration with `L²`, linear drags with
+/// `L`, rotational drag with `L³`.
+///
+/// Drag comes from the outline. Every piece of the outline facing the motion pushes the medium
+/// away: its drag grows with the square of how directly it faces the motion (a flat front
+/// facing it pays fully, a slanted one much less). Every piece also has a little skin friction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BodyGeometry {
+    pub area: Float,
+    pub gyration_radius_sqr: Float,
+    /// Drag of moving forward (along the heading).
+    pub forward_drag: Float,
+    /// Drag of moving sideways.
+    pub side_drag: Float,
+    /// Drag of rotating.
+    pub rotation_drag: Float,
+}
+
+/// Skin friction per unit of outline length, relative to the drag of a surface facing the
+/// motion directly.
+pub const SKIN_FRICTION: Float = 0.03;
+
+impl BodyGeometry {
+    /// `aspect` is the half width relative to the half length.
+    pub fn new(shape: BodyShape, aspect: Float) -> Self {
+        let outline = shape.polygon(1., aspect).outline(16);
+        let n = outline.len();
+        let (mut area2, mut moment12) = (0., 0.);
+        let (mut forward, mut side, mut rotation) = (0., 0., 0.);
+        for i in 0..n {
+            let (a, b) = (outline[i], outline[(i + 1) % n]);
+            let cross = a.cross(b);
+            area2 += cross;
+            moment12 += cross * (a.dot(a) + a.dot(b) + b.dot(b));
+
+            let d = b - a;
+            let len = d.len();
+            if len <= 0. {
+                continue;
+            }
+            let normal = d.perp_cw() * (1. / len);
+            let mid = (a + b) * 0.5;
+            // only the side facing the motion pushes the medium (the front when moving forward,
+            // one side when moving sideways: the shape is symmetric across the heading)
+            if normal.x > 0. {
+                forward += normal.x * normal.x * len;
+            }
+            if normal.y > 0. {
+                side += normal.y * normal.y * len;
+            }
+            // rotating: a point moves with `ω × p`, half of the outline faces the motion
+            rotation += 0.5 * mid.cross(normal).powi(2) * len;
+            forward += SKIN_FRICTION * len;
+            side += SKIN_FRICTION * len;
+            rotation += SKIN_FRICTION * mid.len_sqr() * len;
+        }
+        let area = area2 / 2.;
+        Self {
+            area,
+            gyration_radius_sqr: (moment12 / 12.) / area,
+            forward_drag: forward,
+            side_drag: side,
+            rotation_drag: rotation,
         }
     }
 }
@@ -707,8 +782,11 @@ mod tests {
 
     #[test]
     fn body_shapes_are_convex_counter_clockwise_and_fit_their_box() {
-        for shape in BodyShape::ALL {
-            let p = shape.polygon(3., 1.);
+        for (shape, (l, w)) in BodyShape::ALL
+            .iter()
+            .flat_map(|s| [(*s, (3., 1.)), (*s, (1., 3.)), (*s, (2., 2.))])
+        {
+            let p = shape.polygon(l, w);
             let vs = p.vertices();
             if vs.len() > 2 {
                 for i in 0..vs.len() {
@@ -723,8 +801,8 @@ mod tests {
             let outline = p.outline(32);
             let max_x = outline.iter().map(|v| v.x.abs()).fold(0., Float::max);
             let max_y = outline.iter().map(|v| v.y.abs()).fold(0., Float::max);
-            assert_abs_diff_eq!(max_x, 3., epsilon = 1e-3);
-            assert_abs_diff_eq!(max_y, 1., epsilon = 1e-3);
+            assert_abs_diff_eq!(max_x, l, epsilon = 1e-3);
+            assert_abs_diff_eq!(max_y, w, epsilon = 1e-3);
         }
     }
 
@@ -739,15 +817,35 @@ mod tests {
             10. / 3.,
             epsilon = 1e-9
         );
-        // longer shapes are harder to rotate
-        for shape in BodyShape::ALL {
-            let r = shape.unit_gyration_radius_sqr(0.5);
-            assert!(r > 0.05 && r < 0.5, "{shape:?} {r}");
-        }
-        assert!(
-            BodyShape::RoundedRect.unit_gyration_radius_sqr(0.5)
-                > BodyShape::Diamond.unit_gyration_radius_sqr(0.5)
-        );
+        // a circle of radius 1: area π, r²/2
+        let g = BodyGeometry::new(BodyShape::Capsule, 1.);
+        assert_abs_diff_eq!(g.area, std::f64::consts::PI, epsilon = 1e-2);
+        assert_abs_diff_eq!(g.gyration_radius_sqr, 0.5, epsilon = 1e-2);
+    }
+
+    #[test]
+    fn body_drag_follows_geometry() {
+        let g = |shape, aspect| BodyGeometry::new(shape, aspect);
+        // drags of bodies of equal area (lengths scale with the square root of area)
+        let forward = |shape, aspect: Float| {
+            let g = g(shape, aspect);
+            g.forward_drag / g.area.sqrt()
+        };
+        // a pointed front slips through, a flat one pushes
+        assert!(forward(BodyShape::Diamond, 0.5) < 0.8 * forward(BodyShape::RoundedRect, 0.5));
+        assert!(forward(BodyShape::Capsule, 0.25) < 0.5 * forward(BodyShape::Capsule, 4.));
+        // slender bodies have low forward and high side drag, wide ones the opposite
+        let slender = g(BodyShape::Capsule, 0.25);
+        let wide = g(BodyShape::Capsule, 4.);
+        assert!(slender.forward_drag < slender.side_drag);
+        assert!(wide.forward_drag > wide.side_drag);
+        // at equal area, proportions far from 1 rotate harder
+        let rotation_per_area = |aspect: Float| {
+            let g = g(BodyShape::RoundedRect, aspect);
+            g.gyration_radius_sqr / g.area
+        };
+        assert!(rotation_per_area(1.) < rotation_per_area(0.25));
+        assert!(rotation_per_area(1.) < rotation_per_area(4.));
     }
 
     #[test]

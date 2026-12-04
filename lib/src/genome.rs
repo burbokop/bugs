@@ -47,8 +47,11 @@ pub mod body {
     pub const SHAPE: Range<usize> = DRAIN + 1..DRAIN + 1 + crate::shape::BodyShape::COUNT;
     /// One gene per decoration: the largest one wins (see [`crate::shape::Decoration::ALL`]).
     pub const DECORATION: Range<usize> = SHAPE.end..SHAPE.end + crate::shape::Decoration::COUNT;
+    /// Body proportions: half width / half length is `2^gene` (clamped, see
+    /// `bug::physiology::MAX_ASPECT_GENE`).
+    pub const ASPECT: usize = DECORATION.end;
     /// First gene not used by any trait.
-    pub const UNUSED_START: usize = DECORATION.end;
+    pub const UNUSED_START: usize = ASPECT + 1;
 
     pub const fn provision(r: Resource) -> usize {
         PROVISION.start + r.index()
@@ -112,6 +115,7 @@ pub enum GeneRegion {
     Drain,
     Shape,
     Decoration,
+    Aspect,
     Unused,
 }
 
@@ -148,6 +152,7 @@ impl GeneRegion {
             body::DRAIN => Self::Drain,
             i if body::SHAPE.contains(&i) => Self::Shape,
             i if body::DECORATION.contains(&i) => Self::Decoration,
+            body::ASPECT => Self::Aspect,
             _ => Self::Unused,
         }
     }

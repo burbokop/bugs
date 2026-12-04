@@ -357,6 +357,7 @@ global Utils {
             : code == 17 ? "drain strength"
             : code == 18 ? "body shape"
             : code == 19 ? "decoration"
+            : code == 20 ? "proportions (width / length)"
             : "not used";
     }
 }
@@ -693,6 +694,7 @@ export component MainWindow inherits Window {
                         : self.region == 17 ? #8d0801  // drain
                         : self.region == 18 ? #b5838d  // body shape
                         : self.region == 19 ? #c9ada7  // decoration
+                        : self.region == 20 ? #9a8c98  // proportions
                         : #001219;                     // not used
                 }
 

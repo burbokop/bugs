@@ -369,6 +369,8 @@ fn founder_body(genes: &mut [Float]) {
     genes[body::DRAIN] = 0.;
     genes[body::SHAPE.start + crate::shape::BodyShape::Capsule.index()] = 1.;
     genes[body::DECORATION.start + crate::shape::Decoration::None.index()] = 1.;
+    // half as wide as long
+    genes[body::ASPECT] = -1.;
 }
 
 /// Brain genes making founders turn towards visible food and slow down (but keep moving) near it.
@@ -1473,6 +1475,87 @@ mod calibration {
             .join(" ")
     }
 
+    /// Bugs per body shape and per proportions (half width / half length).
+    fn body_plans<T>(env: &Environment<T>) -> String {
+        use crate::shape::BodyShape;
+        let mut shapes = [0; BodyShape::COUNT];
+        // slender (< 0.4), long (< 0.8), even (< 1.25), wide (< 2.5), very wide
+        let mut aspects = [0; 5];
+        for bug in env.bugs() {
+            shapes[bug.body_shape().index()] += 1;
+            let a = bug.aspect();
+            aspects[[0.4, 0.8, 1.25, 2.5].iter().filter(|x| a >= **x).count()] += 1;
+        }
+        let shapes = BodyShape::ALL
+            .iter()
+            .map(|s| format!("{}={}", s.name(), shapes[s.index()]))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "{shapes} | slender={} long={} even={} wide={} very_wide={}",
+            aspects[0], aspects[1], aspects[2], aspects[3], aspects[4]
+        )
+    }
+
+    /// Competition of body plans: the default world with 25 founder lineages of every shape
+    /// and proportions (4 times longer than wide to 4 times wider). Prints which survive.
+    /// `SEEDS=7,42 MINUTES=60 cargo test --release -p bugs-lib body_plan_competition -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn body_plan_competition() {
+        use crate::shape::BodyShape;
+        let seeds: Vec<u8> = std::env::var("SEEDS")
+            .unwrap_or("7".into())
+            .split(',')
+            .map(|x| x.parse().unwrap())
+            .collect();
+        let minutes: u64 = std::env::var("MINUTES")
+            .unwrap_or("60".into())
+            .parse()
+            .unwrap();
+        for seed in seeds {
+            let mut env =
+                env_presets::less_food_further_from_center(StaticTimePoint::default(), [seed; 32]);
+            let mut rng = Pcg64::seed_from_u64(seed as u64);
+            for (i, shape) in BodyShape::ALL.iter().enumerate() {
+                for (j, aspect_gene) in [-2., -1., 0., 1., 2.].iter().enumerate() {
+                    let mut chromosome = founder_chromosome(&founder_locomotion());
+                    let genes = &mut chromosome.genes;
+                    genes[genome::body::SHAPE].fill(0.);
+                    genes[genome::body::SHAPE.start + shape.index()] = 1.;
+                    genes[genome::body::ASPECT] = *aspect_gene;
+                    let now = env.now().clone();
+                    let bug = Bug::give_birth_to_founder(
+                        &mut env.env.next_bug_id,
+                        SpeciesTags::default(),
+                        chromosome,
+                        ((i as Float - 2.) * 60., (j as Float - 2.) * 60.).into(),
+                        Angle::from_radians(rng.random_range(0. ..(PI * 2.))),
+                        now,
+                    );
+                    env.env.add_founder(bug);
+                }
+            }
+            for minute in 0..=minutes {
+                while env.now().duration_since(env.creation_time())
+                    < Duration::from_secs(minute * 60)
+                {
+                    env.proceed(Duration::from_millis(1000 / 30));
+                }
+                if minute % 5 == 0 {
+                    println!(
+                        "seed {seed} {minute:>3}m bugs={:>4} {}",
+                        env.bugs_count(),
+                        body_plans(&env)
+                    );
+                }
+                if env.bugs_count() == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Helps tuning physiology constants and founder genes: prints population and metabolism
     /// statistics once per simulated minute.
     /// `SEEDS=7,42 MINUTES=20 cargo test --release -p bugs-lib print_population -- --ignored --nocapture`
@@ -1578,6 +1661,7 @@ mod calibration {
                         .collect::<Vec<_>>()
                         .join(" ")
                 );
+                println!("    body plans: {}", body_plans(&env));
                 let _ = Resource::ALL;
                 if env.bugs_count() == 0 {
                     break;
