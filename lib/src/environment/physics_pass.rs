@@ -106,7 +106,11 @@ impl<T> Environment<T> {
         self.collect_food_movers(&food_chunks, &mut movers);
         let pairs = self.find_pairs(&movers);
         for (a, b) in pairs {
-            self.resolve(&mut movers, a, b, &mut food_chunks);
+            self.resolve(&mut movers, a, b, dt, &mut food_chunks);
+        }
+        // food merged into other food
+        for key in &food_chunks {
+            self.food.retain_in_chunk(*key, |f| !f.is_empty());
         }
 
         // food pushed by collisions may have left its chunk (pushed food is awake)
@@ -163,7 +167,7 @@ impl<T> Environment<T> {
                     }),
                     shape: RoundedPolygon::circle(center, food.collision_radius()),
                     center,
-                    bound: food.radius().unwrap(),
+                    bound: food.radius().unwrap() * (1. + physics::FOOD_ATTRACTION_RANGE),
                     inv_mass: 1. / food.mass(),
                     key: food_key(food.id),
                 });
@@ -206,7 +210,8 @@ impl<T> Environment<T> {
                     if food.awake {
                         return;
                     }
-                    let reach = m.bound + food.radius().unwrap();
+                    let reach =
+                        m.bound + food.radius().unwrap() * (1. + physics::FOOD_ATTRACTION_RANGE);
                     if (m.center - V2::from(food.position)).len_sqr() <= reach * reach {
                         pairs.push((Side::Mover(i), Side::Food(index)));
                     }
@@ -284,8 +289,22 @@ impl<T> Environment<T> {
         movers: &mut [Mover<T>],
         a: Side,
         b: Side,
+        dt: Float,
         woken: &mut BTreeSet<RawChunkIndex>,
     ) {
+        let (fa, fb) = (self.food_index(movers, a), self.food_index(movers, b));
+        if fa.is_some_and(|i| self.food[i].is_empty())
+            || fb.is_some_and(|i| self.food[i].is_empty())
+        {
+            // merged into another item during this step
+            return;
+        }
+        if let (Some(fa), Some(fb)) = (fa, fb) {
+            if self.merge_or_attract(movers, (a, fa), (b, fb), dt, woken) {
+                return;
+            }
+        }
+
         let pa = self.part(movers, a);
         let pb = self.part(movers, b);
         let sep = separation(&pa.shape, &pb.shape, fallback_normal(pa.key, pb.key));
@@ -318,5 +337,101 @@ impl<T> Environment<T> {
             impulse * pb.inv_mass,
             woken,
         );
+    }
+
+    /// The food item of `side`, if it is food.
+    fn food_index(&self, movers: &[Mover<T>], side: Side) -> Option<Index> {
+        match side {
+            Side::Mover(i) => match movers[i].obj {
+                Obj::Food(index) => Some(index),
+                Obj::Bug(_) => None,
+            },
+            Side::Food(index) => Some(index),
+        }
+    }
+
+    /// Food of the same resource merges when touching and attracts when close. Returns false if
+    /// the items are of different resources (they just collide).
+    fn merge_or_attract(
+        &mut self,
+        movers: &mut [Mover<T>],
+        (a, fa): (Side, Index),
+        (b, fb): (Side, Index),
+        dt: Float,
+        woken: &mut BTreeSet<RawChunkIndex>,
+    ) -> bool {
+        let (ra, rb) = (
+            self.food[fa].radius().unwrap(),
+            self.food[fb].radius().unwrap(),
+        );
+        if self.food[fa].resource != self.food[fb].resource {
+            return false;
+        }
+        let delta = V2::from(self.food[fb].position) - V2::from(self.food[fa].position);
+        let gap = delta.len() - ra - rb;
+        if gap <= 0. {
+            // the heavier one absorbs the other one
+            let ((keep, keep_side), (gone, gone_side)) =
+                if self.food[fa].amount >= self.food[fb].amount {
+                    ((fa, a), (fb, b))
+                } else {
+                    ((fb, b), (fa, a))
+                };
+            let other = &mut self.food[gone];
+            let (amount, position, velocity, emitter) = (
+                other.amount,
+                V2::from(other.position),
+                other.velocity,
+                other.emitter,
+            );
+            other.set_amount(crate::math::noneg_float(0.));
+            woken.insert(gone.chunk_index);
+
+            let food = &mut self.food[keep];
+            let (m0, m1) = (food.amount.unwrap(), amount.unwrap());
+            let total = m0 + m1;
+            if total > 0. {
+                food.position =
+                    ((V2::from(food.position) * m0 + position * m1) * (1. / total)).into();
+                food.velocity = (food.velocity * m0 + velocity * m1) * (1. / total);
+            }
+            if food.emitter != emitter {
+                food.emitter = None;
+            }
+            food.set_amount(food.amount + amount);
+            // it grew, so it may overlap its neighbours now
+            food.awake = true;
+            food.touched = true;
+            let radius = food.radius().unwrap();
+            let (center, collision_radius, mass) = (
+                V2::from(food.position),
+                food.collision_radius(),
+                food.mass(),
+            );
+            self.food.grow_extent(keep.chunk_index, radius);
+            woken.insert(keep.chunk_index);
+            for (side, alive) in [(keep_side, true), (gone_side, false)] {
+                if let Side::Mover(i) = side {
+                    let m = &mut movers[i];
+                    if alive {
+                        m.center = center;
+                        m.shape = RoundedPolygon::circle(center, collision_radius);
+                        m.inv_mass = 1. / mass;
+                    }
+                }
+            }
+        } else if gap < physics::FOOD_ATTRACTION_RANGE * ra.min(rb) {
+            // a small pull towards each other, so close items are likely to merge
+            let n = delta.normalized_or(fallback_normal(
+                food_key(self.food[fa].id),
+                food_key(self.food[fb].id),
+            ));
+            let (ma, mb) = (self.food[fa].mass(), self.food[fb].mass());
+            // equal and opposite forces proportional to the lighter mass
+            let force = physics::FOOD_ATTRACTION * ma.min(mb) * dt;
+            self.apply(movers, a, V2::ZERO, n * (force / ma), woken);
+            self.apply(movers, b, V2::ZERO, -(n * (force / mb)), woken);
+        }
+        true
     }
 }

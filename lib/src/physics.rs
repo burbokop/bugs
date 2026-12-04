@@ -25,6 +25,10 @@ pub const POSITION_CORRECTION: Float = 0.8;
 pub const SLOP: Float = 0.01;
 /// Fraction of the approaching speed objects bounce off with.
 pub const RESTITUTION: Float = 0.3;
+/// Food of the same resource closer than this fraction of the smaller radius attracts.
+pub const FOOD_ATTRACTION_RANGE: Float = 0.1;
+/// Acceleration of the lighter of two attracting food items.
+pub const FOOD_ATTRACTION: Float = 2.;
 /// Objects lighter than this are treated as if they had this mass.
 pub const MIN_MASS: Float = 1e-3;
 /// Food slower than this stops (falls asleep): it no longer moves and is not checked for

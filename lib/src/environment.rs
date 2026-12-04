@@ -1264,6 +1264,68 @@ mod tests {
         assert!(env.food().all(|f| !f.is_awake()));
     }
 
+    fn food_env(
+        food: Vec<(Float, Float, Resource, Float, Option<usize>)>,
+    ) -> Environment<StaticTimePoint> {
+        Environment::new(
+            StaticTimePoint::default(),
+            food.into_iter()
+                .map(|(x, y, resource, amount, emitter)| FoodCreateInfo {
+                    position: (x, y).into(),
+                    resource,
+                    amount: noneg_float(amount),
+                    emitter,
+                })
+                .collect(),
+            vec![],
+            vec![],
+        )
+    }
+
+    #[test]
+    fn touching_food_of_the_same_resource_merges() {
+        use Resource::*;
+        // radius of 1 unit is ~2.8: the first two touch, the third one is far away
+        let mut env = food_env(vec![
+            (0., 0., Sugar, 1., Some(3)),
+            (5., 0., Sugar, 3., Some(4)),
+            (100., 0., Sugar, 1., None),
+            // a different resource only collides
+            (100., 4., Ammonia, 1., None),
+        ]);
+        let mut rng = Pcg64::seed_from_u64(0);
+        env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        let sugar: Vec<_> = env.food().filter(|f| f.resource() == Sugar).collect();
+        assert_eq!(sugar.len(), 2);
+        let merged = sugar
+            .iter()
+            .find(|f| f.amount() == noneg_float(4.))
+            .unwrap();
+        // at the center of mass, emitters differ so it has none
+        assert!((*merged.position().x() - 3.75).abs() < 1e-9);
+        assert_eq!(merged.emitter(), None);
+        assert_eq!(env.food().count(), 3);
+        let total: Float = env.food().map(|f| f.amount().unwrap()).sum();
+        assert!((total - 6.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn close_food_attracts_and_merges() {
+        use Resource::*;
+        // radius ~2.82 each, gap 0.2 < 0.1 * radius
+        let r = food_radius(noneg_float(1.)).unwrap();
+        let mut env = food_env(vec![
+            (0., 0., Acetate, 1., None),
+            (2. * r + 0.2, 0., Acetate, 1., None),
+        ]);
+        let mut rng = Pcg64::seed_from_u64(0);
+        for _ in 0..90 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        assert_eq!(env.food().count(), 1);
+        assert_eq!(env.food().next().unwrap().amount(), noneg_float(2.));
+    }
+
     #[test]
     fn drain_makes_target_expel_food() {
         let mut drainer =
