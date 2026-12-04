@@ -102,13 +102,13 @@ Constraints on the recipe graph (checked by tests):
 - drain strength
 - max age, vision range, color
 
-**Neural net** (24 → 16 → 16):
+**Neural net** (24 → 16 → 16; 29 inputs since Kinematic):
 - New inputs:
   - fill of each resource
   - total fill
   - growth fill
   - embryo fill
-  - edibility of the nearest food (fraction of it this bug can consume)
+  - appetite for the nearest food: the consumption gene of its resource (since Kinematic food holds one resource; it was the edible fraction of the food before)
   - whether this bug is being drained
 - New outputs:
   - rate of each recipe (fraction of the enzyme level)
@@ -120,10 +120,10 @@ Constraints on the recipe graph (checked by tests):
 - Note: neuron biases are subtracted, so they act as thresholds.
 
 **Food.**
-- Food is a resource map; its radius depends on its total.
+- Food holds a single resource (since Kinematic, see there); its radius depends on its amount.
 - A bug only sees and eats food it can consume. Each consumption gene sets the rate for one resource.
-- Expelled resources (waste, overflow, drained resources) are collected in a buffer and dropped as a pellet with that exact composition once the buffer reaches 0.5 × the bug's size (at least 0.05). A bug never sees or eats pellets it dropped itself.
-- A corpse is dropped as one pellet containing everything: the resource map, growth (as protein) and the embryo.
+- Expelled resources (waste, overflow, drained resources) are collected in a buffer and dropped as pellets, one per resource, once the buffer reaches 0.5 × the bug's size (at least 0.05). A bug never sees or eats pellets it dropped itself.
+- A corpse is dropped as pellets, one per resource, containing everything: the resource map, growth (as protein) and the embryo.
 
 **Waste.** For each resource, a waste gene sets a threshold as a fraction of capacity. Anything above the threshold is expelled. A threshold ≥ 1 means "never expel".
 - The net's expel output (0..1) scales the thresholds of waste resources by `1 − expel`. At 0, genes alone decide; at 1, everything genes mark as waste is expelled.
@@ -141,7 +141,7 @@ Constraints on the recipe graph (checked by tests):
 - When the parent dies, the embryo's resources and growth are expelled with the corpse.
 
 **Drain.**
-- A bug with the drain gene, and a positive drain output, makes the nearest bug in its eat range expel resources as food.
+- A bug with the drain gene, and a positive drain output, makes a bug it touches (the one its hit box overlaps the most, since Kinematic) expel resources as food.
 - The drained amount is taken proportionally from the target's map, growth and embryo; growth is expelled as protein.
 - The drainer gains nothing directly. It, or anyone else, may eat the resulting food, which enables scavenger niches.
 - The target's net gets a "being drained" input.
@@ -179,12 +179,12 @@ Physiology constants live in `bug::physiology`. To tune them, use `cargo test --
 ### Rendering performance ☐
 Profiling (perf, December 2026) showed about a quarter of the main thread spent rendering. The cheap fixes are done: cached font bytes, double-buffered canvases, bit masks for "can eat", distance checked first in nearest searches, only food in visible chunks is drawn, transparent connections of the neural net view are skipped, huge circle outlines (food sources) are skipped or clipped to the view. What remains:
 - **SDL software rendering.** The world, neural net and bio reactor views are drawn by SDL into CPU surfaces (`Canvas<Surface>`). A DWARF profile (`perf record --call-graph dwarf`, December 2026) attributed most SDL time to anti-aliased lines of the neural net view and to the outline of the "circle" preset's food source; both are fixed. If the neural net view shows up again, its connection layer could be rendered once and reused while the brain, canvas size, zoom and selected node don't change. A larger step would be drawing the world view with the GPU (Slint's renderer, or the existing Vulkan renderer extended to draw individual bugs and food) instead of SDL surfaces.
-- **Per-frame derived values.** `Food::radius` recomputes a sum and a square root for every food item on every frame, and fonts are still parsed from bytes on every frame. These could be cached: food radius when food changes, fonts per size.
+- **Per-frame derived values.** Fonts are still parsed from bytes on every frame. They could be cached per size. (Food radius is cached since Kinematic.)
 - **Rendering benchmarks.** The renderers live in the app binary, which has no benchmark harness. Moving them into a library target would allow criterion benchmarks of a frame.
 
 ### Spatial search ☐
 The nearest food search is limited by memory, not by arithmetic. Profiling (perf, December 2026) after the cheap fixes showed it at ~19% of the main thread, with the top cost being reading each food item's position. For every bug, every step, the search walks through all food of a 256×256 chunk (hundreds of items near the world center). Each `Food` is about 90 bytes (id, position, six resource amounts, emitter), so reading only its position still loads a whole cache line per item, while a vision range of 100 covers less than half of a chunk.
-- **Smaller food chunks with an exact ring search.** Use smaller chunks for food (e.g. 64×64) and scan rings of chunks outwards until no closer food can exist. This touches far fewer items per search, and it fixes the current inaccuracy: the search returns the nearest item in the first non-empty chunk, which can miss a closer item across a chunk border. Results change (bugs sometimes pick a different, truly nearer food), so seeded runs won't reproduce older ones.
+- ☑ **Smaller food chunks with an exact ring search.** Done as part of Kinematic (which needs food queries around every moving object): food chunks are 64×64, chunk storage is sparse, and the search scans rings of chunks outwards until no closer item can exist. It also checks the distance before the (more expensive) vision filter. Searches in dense worlds became 4-10× faster.
 - **Positions stored separately.** Each chunk keeps a compact array of positions (16 bytes per item) next to the items, so the scan reads about six times less memory. Results stay identical, but `ChunkedVec` must keep both arrays in sync on insert, remove and move.
 - Both can be combined. Measure with the `find_nearest_food` and `environment 30 steps` benchmarks.
 
@@ -193,7 +193,7 @@ The nearest bug search has the same problem, and it grows with population densit
 - `ChunkedVec` is shared by food and bugs, so the change can serve both searches. Bugs move every step, so their positions array would be updated as part of the per step re-chunking (`ChunkedVec::shuffle`).
 - Measure with the `find_nearest_bug` benchmarks too.
 
-### Kinematic ☐
+### Kinematic ☑
 
 The inspiration for this feature comes from several problems. First one is that, bugs and food items often ovelrap and you can not nither see nor select them. The second is that food items often are very small, and amount of them is very high, which affects performance. And finally, adding some physics would make the simulation feel more alive. This feature idea is to create some simple fast kinematic physycs engine that does not allow bugs and foods to occupy the same space and a mechanism to reducing amount of foods by joining small items into a bigger one.
 
@@ -203,3 +203,40 @@ The inspiration for this feature comes from several problems. First one is that,
 - collision works by calculating escape vector taking into account shapes of the interracting objects. Each object (bug, food) participating in collision, recieves acceleration in the direction of this vector. absolute value of acceleration is calculated taking into account mass. that way if bug bumps into another one or a food item, it should kick it and decelerate. objects with more mass are harder to move that way. collision box sould be slightly smaller than hit box for feeding / draining. Otherwise it becomes impossible. Visual border should be the same as hit box for feeding / draining. (hit box refers to specific shape of interracting objects, not a rectangle).
 - food items of same resource type that overlap or touch join into one with sum energy over time which should increase performance by reducing total number of them. thay have small attractive force to each other if close enough (lets say 1/10 of min or average of their sizes) to increase chance of merging.
 - the feature should be implemented with no performance penalties (if possible). preferable without using external libraries, but if there are some that offer significant performance compared to "self made" ones, thay are worth considering.
+
+#### Design details
+
+**Shapes** (`lib/src/shape.rs`). Every shape is a convex core polygon (1 to 6 vertices) inflated by a rounding radius. A capsule is a segment plus a radius, food is a point plus a radius. One routine gives the separation of any two shapes: SAT over edge normals when the cores overlap, vertex to edge distances when they don't, minus the radii.
+- Body shapes: capsule, pointy capsule, rounded rectangle, prolonged hexagon, diamond. All span `±12 × size` along the heading and `±6 × size` across (`bug::physiology`).
+- The body outline is the visual border and the hit box for eating and draining. The collision shape is the same core with the rounding radius reduced by `0.2 × half width`; for food, the collision circle is `0.9 ×` the visual one. So objects resting against each other still overlap their hit boxes.
+
+**Genes.** Five shape genes and four decoration genes (none, hairs, tentacles, flagellum); the largest gene of each group wins, so a mutation can switch them. Founders are capsules without decorations.
+
+**Brain.** The nearest bug input gets its shape (4 one-hot inputs, capsule is all zeros) and decoration (3 one-hot inputs, none is all zeros) next to its color, for friend or foe detection. Decorations are otherwise cosmetic. The brain has 29 inputs (two were unused before), `brain_forward` costs ~11% more.
+
+**Kinematics** (`lib/src/physics.rs`). Bugs and food have a position, a velocity and a mass: a bug's body, embryo and pending expelled resources, a food item's amount.
+- Drag is `-c v` with `c = 120 × size` for bugs and `0.7 × radius` for food. It is integrated exactly (exponential relaxation), which stays stable for long steps.
+- Bugs move by thrust: the brain's velocity output is the terminal velocity of the thrust (so ATP costs per distance stay as before). Rotation works the same way with a torque towards the wanted angular velocity, relaxing at the same rate.
+- Collisions don't spin objects.
+
+**Physics pass** (`lib/src/environment/physics_pass.rs`), at the end of every step, after requests:
+- bugs and awake food move;
+- "movers" (bugs and awake food) are paired by sweep and prune along x, and with sleeping food by looking up food chunks around them (chunks keep the largest radius of their items, so big food is found by its edge);
+- overlapping collision shapes are pushed apart along the escape vector: 80% of the overlap beyond a slop of 0.01 is corrected, split by inverse mass, plus an inelastic impulse. A bug kicks light food and slows down, heavy objects barely move. Collisions are inelastic so a bug pushing food keeps touching (and eating) it;
+- objects at the same position (twins, pellets) separate in a pseudo random, deterministic direction.
+
+**Sleeping food.** Food slower than 0.05 that wasn't touched in the step falls asleep. Sleeping food is never checked against other sleeping food, so food at rest costs nothing. Newly placed food starts awake so its overlaps are resolved. Awake food is tracked per chunk.
+
+**Eating and draining by touch.** The physics pass also finds hit box contacts. A bug eats any edible food touching its hit box, in any direction, up to its eating budget per step (the same rates as before). It drains the bug its hit box overlaps the most. Vision only feeds the brain. The eat range is gone, and with it the issue that bugs couldn't eat what they touch but don't see. Founders keep moving slowly near food, because they have to touch it.
+
+**Food** holds one resource. Corpses and pellets are dropped as one item per resource, placed so they don't overlap (pellets behind the bug).
+- Touching food of the same resource merges into the heavier item: amounts add up, the position is the center of mass and momentum is conserved. The emitter is kept if both had the same one, otherwise it's cleared.
+- Food of the same resource closer than a tenth of the smaller radius attracts (acceleration 2 for the lighter item), so close items tend to merge. In the default preset the number of food items drops by ~20% in the first minute and keeps falling as food clumps.
+
+**Chunks.** Chunk storage is sparse (a hash map of non-empty chunks with a deterministic hasher, iterated in sorted order, so loading a save keeps the order of items). Food chunks are 64×64, bug chunks 256×256.
+
+**Rendering.** The SDL renderer draws bodies as their outlines, the diet mode as sectors, short swaying hairs, a waving flagellum and tentacles simulated as verlet ropes. Ropes are simulated by the renderer only for bugs it draws, so they cost the simulation nothing. Clicks select the bug whose body is under the pointer. The Vulkan renderer only draws chunk densities.
+
+**Performance.** Measured with `environment 30 steps` (a different world after the change, so per bug step): 1.33 µs before, ~1.2 µs after. The physics pass costs about a third of a step; faster nearest searches pay for it. The nearest searches in nearly empty worlds (`big, far` benchmarks) are slower in absolute terms (30 → 290 ns), which is negligible.
+
+**Saves.** Saves made before this feature are not compatible.
