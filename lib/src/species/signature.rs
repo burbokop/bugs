@@ -45,7 +45,7 @@ static PROBES: LazyLock<Vec<[Float; brain::INPUT_SIZE]>> = LazyLock::new(|| {
                 p[input::FOOD_DISTANCE] = rng.random();
                 p[input::FOOD_DIRECTION] = rng.random_range(-0.5..0.5);
                 p[input::FOOD_RADIUS] = rng.random();
-                p[input::FOOD_EDIBILITY] = rng.random();
+                p[input::FOOD_APPETITE] = rng.random();
             } else {
                 p[input::FOOD_DISTANCE] = 1.;
                 p[input::FOOD_DIRECTION] = 0.;

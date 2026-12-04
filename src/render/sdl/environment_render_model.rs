@@ -1,7 +1,7 @@
 use crate::render::sdl::monospace_font_bytes;
 use crate::{
     render::{
-        composition_rgb, diet, diet_parts,
+        diet, diet_parts, resource_rgb,
         sdl::{
             clip_segment_to_canvas, color_to_sdl2_rgba_color, draw_bug_chunks,
             draw_bug_chunks_simplified, draw_circle_outline, draw_crc_chunks_simplified,
@@ -237,7 +237,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     let aabb = Rect::from_center(position, size);
 
                     if view_port_rect.contains(&aabb) || view_port_rect.instersects(&aabb) {
-                        let (r, g, b) = composition_rgb(food.resources()).unwrap_or((73, 54, 87));
+                        let (r, g, b) = resource_rgb(food.resource());
                         draw_filled_circle(
                             &mut canvas,
                             (*position.x(), *position.y()),

@@ -66,10 +66,10 @@ pub mod input {
     const RESOURCE_FILL_START: usize = 13;
     /// Growth relative to max growth.
     pub const GROWTH_FILL: usize = RESOURCE_FILL_START + Resource::COUNT;
-    /// Fraction of the nearest food this bug can consume.
-    pub const FOOD_EDIBILITY: usize = GROWTH_FILL + 1;
+    /// Consumption gene of the resource of the nearest food (clamped to 1).
+    pub const FOOD_APPETITE: usize = GROWTH_FILL + 1;
     /// 1 if somebody drained this bug during the previous step.
-    pub const BEING_DRAINED: usize = FOOD_EDIBILITY + 1;
+    pub const BEING_DRAINED: usize = FOOD_APPETITE + 1;
 
     /// Amount of `resource` relative to capacity.
     pub const fn resource_fill(resource: Resource) -> usize {
@@ -79,7 +79,7 @@ pub mod input {
     /// Short labels for the brain view.
     pub const LABELS: [&str; super::INPUT_SIZE] = [
         "Fil", "FP/", "R-F", "FS", "A", "BP/", "R-B", "a", "r", "g", "b", "BS", "Emb", "Hc", "Su",
-        "ATP", "Pr", "Ac", "Am", "Gr", "Ed", "Drd", "-", "-",
+        "ATP", "Pr", "Ac", "Am", "Gr", "Ap", "Drd", "-", "-",
     ];
 
     /// Full names for the brain view, in the same order as [`LABELS`].
@@ -104,7 +104,7 @@ pub mod input {
         "acetate / capacity",
         "ammonia / capacity",
         "growth fill: growth / max growth",
-        "edibility: part of nearest food this bug can consume",
+        "appetite: consumption rate of the nearest food's resource",
         "being drained (1 if drained during previous step)",
         "unused",
         "unused",
@@ -230,8 +230,8 @@ pub struct FoodInfo {
     pub dst: NoNeg<Float>,
     pub direction: Angle<Float>,
     pub relative_radius: NoNeg<Float>,
-    /// Fraction of the food this bug can consume (0..=1).
-    pub edibility: NoNeg<Float>,
+    /// Consumption gene of the food's resource.
+    pub appetite: NoNeg<Float>,
 }
 
 #[derive(Debug, Clone)]
@@ -310,10 +310,10 @@ impl From<Input> for [Float; INPUT_SIZE] {
             .as_ref()
             .map(|x| relative_radius_to_activation(x.relative_radius))
             .unwrap_or(1.);
-        r[input::FOOD_EDIBILITY] = value
+        r[input::FOOD_APPETITE] = value
             .nearest_food
             .as_ref()
-            .map(|x| x.edibility.unwrap().min(1.))
+            .map(|x| x.appetite.unwrap().min(1.))
             .unwrap_or(0.);
         r[input::AGE] = value.age.unwrap();
         r[input::BUG_DISTANCE] = value

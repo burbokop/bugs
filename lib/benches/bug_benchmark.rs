@@ -271,21 +271,15 @@ fn transfer_resources_from_food_to_bug(c: &mut Criterion) {
     }
 }
 
-/// Food of random compositions and a bug that eats only some resources, so the "can eat" filter
+/// Food of random resources and a bug that eats only some of them, so the "can eat" filter
 /// of the nearest food search matters.
 fn find_nearest_food_mixed(c: &mut Criterion) {
     let mut rng: Pcg64 = Seeder::from(&[0xfe]).into_rng();
     let food: Vec<FoodCreateInfo> = (0..16384)
         .map(|_| FoodCreateInfo {
             position: (rng.random_range(-50. ..50.), rng.random_range(-50. ..50.)).into(),
-            // each resource present with probability 1/3
-            resources: Resource::ALL
-                .into_iter()
-                .filter_map(|r| {
-                    rng.random_bool(1. / 3.)
-                        .then(|| (r, noneg_float(rng.random_range(0.1..1.))))
-                })
-                .collect(),
+            resource: Resource::ALL[rng.random_range(0..Resource::COUNT)],
+            amount: noneg_float(rng.random_range(0.1..1.)),
             emitter: None,
         })
         .collect();
