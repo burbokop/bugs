@@ -11,7 +11,7 @@ use std::{
 
 use crate::{
     brain,
-    bug::{Body, Bug, DrainLink},
+    bug::{Body, Bug},
     chunk::{ChunkIndex, ChunkedVec, Position, RawChunkIndex},
     food_source::{FoodSource, FoodSourceShape},
     genome,
@@ -367,15 +367,18 @@ fn founder_body(genes: &mut [Float]) {
         genes[body::enzyme(recipe)] = 1.;
     }
     genes[body::DRAIN] = 0.;
+    genes[body::SHAPE.start + crate::shape::BodyShape::Capsule.index()] = 1.;
 }
 
-/// Brain genes making founders turn towards visible food and slow down near it.
+/// Brain genes making founders turn towards visible food and slow down (but keep moving) near it.
 fn founder_locomotion() -> Vec<(usize, Float)> {
     use brain::{input, output};
     vec![
         (genome::brain_l0_weight(1, input::FOOD_DIRECTION), 2.),
         (genome::brain_l0_weight(2, input::FOOD_DISTANCE), 2.),
         (genome::brain_l1_weight(output::VELOCITY, 2), 2.),
+        // keep moving when close: food is eaten only when touched
+        (genome::brain_l1_bias(output::VELOCITY), -0.5),
         (genome::brain_l1_weight(output::DESIRED_ROTATION, 1), 2.),
         (genome::brain_l1_weight(output::ROTATION_VELOCITY, 2), -2.),
         (genome::brain_l1_bias(output::ROTATION_VELOCITY), 1.),
@@ -485,16 +488,6 @@ pub(crate) enum EnvironmentRequest {
         twins: usize,
         /// Body of each twin.
         body: Body,
-    },
-    TransferResourcesFromFoodToBug {
-        food_id: usize,
-        /// Max amount of each resource.
-        max: ResourceMap,
-    },
-    Drain {
-        target_id: usize,
-        target_position: Point<Float>,
-        amount: NoNeg<Float>,
     },
     PlaceFood(FoodCreateInfo),
 }
@@ -792,32 +785,6 @@ impl<T> Environment<T> {
                             self.push_bug(bug);
                         }
                     }
-                    EnvironmentRequest::TransferResourcesFromFoodToBug { food_id, max } => self
-                        .transfer_resources_from_food_to_bug(
-                            food_id,
-                            &mut requester.bug_ref().unwrap(),
-                            &max,
-                        ),
-                    EnvironmentRequest::Drain {
-                        target_id,
-                        target_position,
-                        amount,
-                    } => {
-                        let mut drainer = requester.bug_ref().unwrap();
-                        if let Some(index) = self.bugs.index_of_in_range(
-                            |b| b.try_borrow().is_ok_and(|b| b.id() == target_id),
-                            target_position,
-                            // the target may have moved since the request was made
-                            noneg_float(16.),
-                        ) {
-                            let taken = self.bugs[index].borrow_mut().get_drained(amount);
-                            drainer.set_drain_link(DrainLink {
-                                target_id,
-                                target_position,
-                                rate: taken.unwrap() / dt.as_secs_f64(),
-                            });
-                        }
-                    }
                     EnvironmentRequest::PlaceFood(food_create_info) => {
                         self.place_food(food_create_info)
                     }
@@ -841,22 +808,6 @@ impl<T> Environment<T> {
         self.bugs
             .iter()
             .find_map(|bug| bug.try_borrow().ok().filter(|bug| bug.id() == id))
-    }
-
-    fn transfer_resources_from_food_to_bug(
-        &mut self,
-        food_id: usize,
-        bug: &mut Bug<T>,
-        max: &ResourceMap,
-    ) {
-        if let Some(food_index) =
-            self.food
-                .index_of_in_range(|b| b.id() == food_id, bug.position(), bug.eat_range())
-        {
-            if bug.eat(&mut self.food[food_index.clone()], max) {
-                self.food.remove(food_index);
-            }
-        }
     }
 
     pub fn food(&self) -> impl Iterator<Item = &Food> {
@@ -1127,18 +1078,9 @@ impl<T> Deref for SeededEnvironment<T> {
 pub mod benchmark_internals {
     use std::{cell::RefCell, rc::Rc};
 
-    use crate::{bug::Bug, resources::ResourceMap};
+    use crate::bug::Bug;
 
     use super::Environment;
-
-    pub fn transfer_resources_from_food_to_bug<T>(
-        env: &mut Environment<T>,
-        food_id: usize,
-        bug: &mut Bug<T>,
-        max: &ResourceMap,
-    ) {
-        env.transfer_resources_from_food_to_bug(food_id, bug, max)
-    }
 
     pub fn find_bug_by_id<T>(env: &Environment<T>, id: usize) -> Option<Rc<RefCell<Bug<T>>>> {
         env.bugs.iter().find(|b| b.borrow().id() == id).cloned()
@@ -1327,6 +1269,31 @@ mod tests {
     }
 
     #[test]
+    fn bug_eats_food_touching_its_back() {
+        // a narrow vision arc looking forward, the food is right behind
+        let mut chromosome = founder_chromosome(&[]);
+        chromosome.genes[genome::body::VISION_RANGE] = 3.;
+        let mut env = Environment::new(
+            StaticTimePoint::default(),
+            vec![FoodCreateInfo::hydrocarbon(
+                (-13., 0.).into(),
+                noneg_float(1.),
+            )],
+            vec![],
+            vec![BugCreateInfo {
+                chromosome,
+                position: (0., 0.).into(),
+                rotation: Angle::from_radians(0.),
+            }],
+        );
+        let mut rng = Pcg64::seed_from_u64(0);
+        env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        let bug = env.find_bug_by_id(0).unwrap();
+        assert!(bug.find_nearest_food_in_vision_arc(&env).is_none());
+        assert!(env.food().next().unwrap().amount() < noneg_float(1.));
+    }
+
+    #[test]
     fn drain_makes_target_expel_food() {
         let mut drainer =
             founder_chromosome(&[(genome::brain_l1_bias(brain::output::DRAIN_RATE), -3.)]);
@@ -1424,9 +1391,9 @@ mod tests {
             assert_eq!(env.speciation().registry(method).len(), 3);
         }
 
-        // ~12.2 simulated minutes: both methods split by then (at ~11.1 minutes, ~10% margin),
+        // ~14.7 simulated minutes: both methods split by then (at ~13.3 minutes, ~10% margin),
         // while the population (and so the cost of a step) is still far below its peak.
-        for i in 0..22_000 {
+        for i in 0..26_500 {
             env.proceed(Duration::from_millis(1000 / 30));
             if i % 500 == 0 {
                 assert_species_in_sync(&env);

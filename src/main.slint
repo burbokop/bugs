@@ -355,6 +355,7 @@ global Utils {
             : code == 15 ? "waste threshold"
             : code == 16 ? "enzyme"
             : code == 17 ? "drain strength"
+            : code == 18 ? "body shape"
             : "not used";
     }
 }
@@ -689,6 +690,7 @@ export component MainWindow inherits Window {
                         : self.region == 15 ? #6d597a  // waste thresholds
                         : self.region == 16 ? #3a86ff  // enzymes
                         : self.region == 17 ? #8d0801  // drain
+                        : self.region == 18 ? #b5838d  // body shape
                         : #001219;                     // not used
                 }
 

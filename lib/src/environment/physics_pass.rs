@@ -9,7 +9,7 @@ use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 use super::Environment;
 use crate::{
-    bug::Bug,
+    bug::{Bug, DrainLink},
     chunk::{Index, RawChunkIndex},
     physics,
     shape::{separation, RoundedPolygon, V2},
@@ -29,6 +29,8 @@ struct Mover<T> {
     /// Radius around `center` containing the whole hit box.
     bound: Float,
     inv_mass: Float,
+    /// How much larger the hit box is than the collision shape (in rounding radius).
+    hit_margin: Float,
     /// Unique among all objects (bug and food ids are tagged).
     key: u64,
 }
@@ -59,9 +61,17 @@ fn fallback_normal(a: u64, b: u64) -> V2 {
 /// State of one side of a contact.
 struct Part {
     shape: RoundedPolygon,
+    hit_margin: Float,
     velocity: V2,
     inv_mass: Float,
     key: u64,
+}
+
+/// Bug touching a bug that drains it, with the depth of the hit box overlap.
+#[derive(Clone, Copy)]
+struct DrainContact {
+    target: usize,
+    depth: Float,
 }
 
 impl<T> Environment<T> {
@@ -83,6 +93,7 @@ impl<T> Environment<T> {
                 center,
                 bound: local.bounding_radius(),
                 inv_mass: 1. / bug.mass(),
+                hit_margin: bug.collision_margin(),
                 key: bug_key(bug.id()),
             });
         }
@@ -105,9 +116,11 @@ impl<T> Environment<T> {
         }
         self.collect_food_movers(&food_chunks, &mut movers);
         let pairs = self.find_pairs(&movers);
+        let mut drains = vec![None; self.bugs.len()];
         for (a, b) in pairs {
-            self.resolve(&mut movers, a, b, dt, &mut food_chunks);
+            self.resolve(&mut movers, a, b, dt, &mut drains, &mut food_chunks);
         }
+        self.drain(&movers, &drains, dt);
         // food merged into other food
         for key in &food_chunks {
             self.food.retain_in_chunk(*key, |f| !f.is_empty());
@@ -169,6 +182,7 @@ impl<T> Environment<T> {
                     center,
                     bound: food.radius().unwrap() * (1. + physics::FOOD_ATTRACTION_RANGE),
                     inv_mass: 1. / food.mass(),
+                    hit_margin: food.radius().unwrap() - food.collision_radius(),
                     key: food_key(food.id),
                 });
             }
@@ -231,6 +245,7 @@ impl<T> Environment<T> {
                 };
                 Part {
                     shape: m.shape,
+                    hit_margin: m.hit_margin,
                     velocity,
                     inv_mass: m.inv_mass,
                     key: m.key,
@@ -240,6 +255,7 @@ impl<T> Environment<T> {
                 let food = &self.food[index];
                 Part {
                     shape: RoundedPolygon::circle(food.position.into(), food.collision_radius()),
+                    hit_margin: food.radius().unwrap() - food.collision_radius(),
                     velocity: food.velocity,
                     inv_mass: 1. / food.mass(),
                     key: food_key(food.id),
@@ -290,6 +306,7 @@ impl<T> Environment<T> {
         a: Side,
         b: Side,
         dt: Float,
+        drains: &mut [Option<DrainContact>],
         woken: &mut BTreeSet<RawChunkIndex>,
     ) {
         let (fa, fb) = (self.food_index(movers, a), self.food_index(movers, b));
@@ -308,6 +325,16 @@ impl<T> Environment<T> {
         let pa = self.part(movers, a);
         let pb = self.part(movers, b);
         let sep = separation(&pa.shape, &pb.shape, fallback_normal(pa.key, pb.key));
+
+        // hit boxes touch: eating and draining
+        let hit_depth = -sep.distance(
+            pa.shape.radius + pa.hit_margin,
+            pb.shape.radius + pb.hit_margin,
+        );
+        if hit_depth > 0. && self.touch(movers, a, b, hit_depth, drains, woken) {
+            return;
+        }
+
         let depth = -sep.distance(pa.shape.radius, pb.shape.radius);
         let inv_mass = pa.inv_mass + pb.inv_mass;
         if depth <= physics::SLOP || inv_mass <= 0. {
@@ -433,5 +460,76 @@ impl<T> Environment<T> {
             self.apply(movers, b, V2::ZERO, -(n * (force / mb)), woken);
         }
         true
+    }
+
+    /// Hit boxes of `a` and `b` overlap by `depth`: a bug eats touched food and remembers the
+    /// deepest touched bug to drain. Returns true if the food is gone (completely eaten).
+    fn touch(
+        &mut self,
+        movers: &[Mover<T>],
+        a: Side,
+        b: Side,
+        depth: Float,
+        drains: &mut [Option<DrainContact>],
+        woken: &mut BTreeSet<RawChunkIndex>,
+    ) -> bool {
+        let bug_of = |side: Side| match side {
+            Side::Mover(i) => match &movers[i].obj {
+                Obj::Bug(rc) => Some((i, rc.clone())),
+                Obj::Food(_) => None,
+            },
+            Side::Food(_) => None,
+        };
+        match (bug_of(a), bug_of(b)) {
+            (Some((i, _)), Some((j, _))) => {
+                // bug movers come first, so their indices are the indices in `drains`
+                for (drainer, target) in [(i, j), (j, i)] {
+                    if drains[drainer].is_none_or(|c| c.depth < depth) {
+                        drains[drainer] = Some(DrainContact { target, depth });
+                    }
+                }
+                false
+            }
+            (Some((_, bug)), None) | (None, Some((_, bug))) => {
+                let food_side = if bug_of(a).is_some() { b } else { a };
+                let Some(index) = self.food_index(movers, food_side) else {
+                    return false;
+                };
+                let mut bug = bug.borrow_mut();
+                let food = &mut self.food[index];
+                if bug.is_hungry_for(food) && bug.eat(food) {
+                    // removed with merged food at the end of the pass
+                    woken.insert(index.chunk_index);
+                    return true;
+                }
+                false
+            }
+            (None, None) => false,
+        }
+    }
+
+    /// Every bug with a drain budget drains the bug it touches deepest.
+    fn drain(&mut self, movers: &[Mover<T>], drains: &[Option<DrainContact>], dt: Float) {
+        for (i, contact) in drains.iter().enumerate() {
+            let Some(contact) = contact else {
+                continue;
+            };
+            let (Obj::Bug(drainer), Obj::Bug(target)) =
+                (&movers[i].obj, &movers[contact.target].obj)
+            else {
+                continue;
+            };
+            let amount = drainer.borrow().drain_budget();
+            if amount == crate::math::noneg_float(0.) {
+                continue;
+            }
+            let mut target = target.borrow_mut();
+            let taken = target.get_drained(amount);
+            drainer.borrow_mut().set_drain_link(DrainLink {
+                target_id: target.id(),
+                target_position: target.position(),
+                rate: taken.unwrap() / dt,
+            });
+        }
     }
 }

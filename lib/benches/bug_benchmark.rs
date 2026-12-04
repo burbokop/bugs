@@ -175,102 +175,6 @@ fn find_nearest_bug(c: &mut Criterion) {
     }
 }
 
-fn transfer_resources_from_food_to_bug(c: &mut Criterion) {
-    let mut rng: Pcg64 = Seeder::from(&[0xff]).into_rng();
-    let the_beginning_of_times = FakeTime::default();
-
-    {
-        let mut environment = Environment::new(
-            the_beginning_of_times.clone(),
-            FoodCreateInfo::generate_vec(&mut rng, -50. ..50., -50. ..50., 0. ..1., 1024),
-            vec![],
-            BugCreateInfo::generate_vec(
-                &mut rng,
-                1. ..1.01,
-                -50. ..50.,
-                -50. ..50.,
-                0. ..(PI * 2.),
-                1024,
-            ),
-        );
-
-        let bug = benchmark_internals::find_bug_by_id(&mut environment, 512).unwrap();
-
-        c.bench_function("transfer_resources_from_food_to_bug (small)", |b| {
-            b.iter(|| {
-                black_box(benchmark_internals::transfer_resources_from_food_to_bug(
-                    &mut environment,
-                    512,
-                    &mut bug.borrow_mut(),
-                    &ResourceMap::single(Resource::Hydrocarbon, noneg_float(0.00001)),
-                ))
-            })
-        });
-    }
-    {
-        let mut environment = Environment::new(
-            the_beginning_of_times.clone(),
-            FoodCreateInfo::generate_vec(&mut rng, -50. ..50., -50. ..50., 0. ..1., 16384),
-            vec![],
-            BugCreateInfo::generate_vec(
-                &mut rng,
-                1. ..1.01,
-                -50. ..50.,
-                -50. ..50.,
-                0. ..(PI * 2.),
-                16384,
-            ),
-        );
-
-        let bug = benchmark_internals::find_bug_by_id(&mut environment, 512).unwrap();
-
-        c.bench_function("transfer_resources_from_food_to_bug (big)", |b| {
-            b.iter(|| {
-                black_box(benchmark_internals::transfer_resources_from_food_to_bug(
-                    &mut environment,
-                    8192,
-                    &mut bug.borrow_mut(),
-                    &ResourceMap::single(Resource::Hydrocarbon, noneg_float(0.00001)),
-                ))
-            })
-        });
-    }
-    {
-        let mut environment = Environment::new(
-            the_beginning_of_times.clone(),
-            FoodCreateInfo::generate_vec(
-                &mut rng,
-                -10000. ..10000.,
-                -10000. ..10000.,
-                0. ..1.,
-                16384,
-            ),
-            vec![],
-            BugCreateInfo::generate_vec(
-                &mut rng,
-                1. ..1.01,
-                -10000. ..10000.,
-                -10000. ..10000.,
-                0. ..(PI * 2.),
-                16384,
-            ),
-        );
-
-        let bug = benchmark_internals::find_bug_by_id(&mut environment, 512).unwrap();
-
-        c.bench_function("transfer_resources_from_food_to_bug (big, far)", |b| {
-            b.iter(|| {
-                black_box(benchmark_internals::transfer_resources_from_food_to_bug(
-                    &mut environment,
-                    8192,
-                    &mut bug.borrow_mut(),
-                    &ResourceMap::single(Resource::Hydrocarbon, noneg_float(0.00001)),
-                ))
-            })
-        });
-    }
-}
-
 /// Food of random resources and a bug that eats only some of them, so the "can eat" filter
 /// of the nearest food search matters.
 fn find_nearest_food_mixed(c: &mut Criterion) {
@@ -357,7 +261,6 @@ criterion_group!(
     find_nearest_food,
     find_nearest_food_mixed,
     find_nearest_bug,
-    transfer_resources_from_food_to_bug,
     brain_forward,
     environment_step,
 );

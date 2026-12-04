@@ -43,8 +43,10 @@ pub mod body {
     pub const ENZYME: Range<usize> = WASTE_THRESHOLD.end..WASTE_THRESHOLD.end + RECIPE_COUNT;
     /// Strength of draining other bugs.
     pub const DRAIN: usize = ENZYME.end;
+    /// One gene per body shape: the largest one wins (see [`crate::shape::BodyShape::ALL`]).
+    pub const SHAPE: Range<usize> = DRAIN + 1..DRAIN + 1 + crate::shape::BodyShape::COUNT;
     /// First gene not used by any trait.
-    pub const UNUSED_START: usize = DRAIN + 1;
+    pub const UNUSED_START: usize = SHAPE.end;
 
     pub const fn provision(r: Resource) -> usize {
         PROVISION.start + r.index()
@@ -106,6 +108,7 @@ pub enum GeneRegion {
     WasteThreshold,
     Enzyme,
     Drain,
+    Shape,
     Unused,
 }
 
@@ -140,6 +143,7 @@ impl GeneRegion {
             i if body::WASTE_THRESHOLD.contains(&i) => Self::WasteThreshold,
             i if body::ENZYME.contains(&i) => Self::Enzyme,
             body::DRAIN => Self::Drain,
+            i if body::SHAPE.contains(&i) => Self::Shape,
             _ => Self::Unused,
         }
     }
