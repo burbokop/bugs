@@ -6,6 +6,18 @@
 ### Features blocking the support of mobile/web platforms
 - blank
 
+## Performance optimization
+Performance work follows these steps:
+1. **Profile the application.** Build it with debug info (`cargo build --profile profiling`) and run it under `perf`, loading the save next to the binary:
+   ```bash
+   perf record -e cycles:u --call-graph dwarf -F 999 -o perf.data -- target/profiling/bugs load --renderer sdl
+   ```
+   If there is no save yet (`target/profiling/save.json`), create a world instead with `new --env-preset circle --renderer sdl --kleiber`. User space events (`cycles:u`) need no root rights. The user interacts with the window (moves around, zooms, selects bugs, lets the simulation run) and closes it.
+2. **Analyse the profile** (`perf report -i perf.data --no-children --stdio`, and with `--children` for whole call trees) and find the bottlenecks.
+3. **Scope.** On a feature branch, only the overhead added by the feature is fixed. Unrelated performance problems found by the profile are written to `docs/issues.md` for later.
+4. **Benchmarks first.** For every bottleneck to fix, a criterion benchmark is written (`lib/benches`) which measures it, and a baseline is saved before the fix (`cargo bench -p bugs-lib --bench bug_benchmark -- --save-baseline <name>`).
+5. **Fix**, and compare with the baseline (`-- --baseline <name>`).
+
 # Features
 
 Legend:
