@@ -59,9 +59,11 @@ pub mod physiology {
     /// at 5 per second pays ~0.0006 ATP per unit of distance. Faster motion and more drag
     /// (wider, blunter bodies) cost more per distance.
     pub const MOTION_ATP_PER_WORK: Float = 1e-6;
-    /// The largest thrust per unit of size (muscle). A founder's top speed is ~7 per second,
-    /// slender and pointed bodies are faster, wide and blunt ones slower.
-    pub const MAX_THRUST_PER_SIZE: Float = 840.;
+    /// The largest thrust per unit of the body's cross-section across the heading (frontal width
+    /// × depth), like the strength of a muscle grows with its cross-section. A founder's top
+    /// speed is ~7 per second. Bigger bugs are faster (thrust grows with length², drag with
+    /// length), slender and pointed bodies are faster, wide and blunt ones slower.
+    pub const MAX_THRUST_PER_CROSS_SECTION: Float = 840. / 144.;
     /// A bug applies the thrust which reaches the wanted velocity within about this time (if its
     /// muscles can).
     pub const MOTION_RESPONSE_TIME: Float = 0.3;
@@ -87,7 +89,7 @@ pub mod physiology {
     /// Embryo growth at which birth happens per unit of gene value and parent size.
     pub const EMBRYO_GROWTH_PER_GENE_PER_SIZE: NoNeg<Float> = noneg_float(5.);
     /// Newborn growth per unit of gene value.
-    pub const NEWBORN_GROWTH_PER_GENE: NoNeg<Float> = noneg_float(2.5);
+    pub const NEWBORN_GROWTH_PER_GENE: NoNeg<Float> = noneg_float(1.25);
     pub const MIN_NEWBORN_GROWTH: NoNeg<Float> = noneg_float(0.05);
     pub const MAX_TWINS: usize = 8;
     /// An embryo with less than this left after reabsorbing is aborted.
@@ -100,12 +102,16 @@ pub mod physiology {
     /// Smallest pellet, so tiny bugs don't drop crumbs every step.
     pub const MIN_PELLET: NoNeg<Float> = noneg_float(0.05);
 
-    /// Body area per unit of growth: protein pays for area, whatever the shape and proportions.
-    /// Calibrated so a founder (a capsule half as wide as long, growth 10) is 24 long.
-    pub const AREA_PER_GROWTH: Float = 25.64;
+    /// Body volume per unit of growth: protein pays for volume (see
+    /// [`crate::shape::BodyGeometry`]), whatever the shape and proportions, so lengths grow with
+    /// the cube root of growth. Calibrated so a founder (a capsule half as wide as long, growth
+    /// 10) is 24 long.
+    pub static VOLUME_PER_GROWTH: std::sync::LazyLock<Float> = std::sync::LazyLock::new(|| {
+        crate::shape::BodyGeometry::new(crate::shape::BodyShape::Capsule, 0.5).volume * 1728. / 10.
+    });
     /// Body proportions (half width / half length) are `2^gene`, with the gene clamped to
-    /// `-MAX_ASPECT_GENE..MAX_ASPECT_GENE` (from 4 times longer than wide to 4 times wider).
-    pub const MAX_ASPECT_GENE: Float = 2.;
+    /// `-MAX_ASPECT_GENE..MAX_ASPECT_GENE` (from 8 times longer than wide to 8 times wider).
+    pub const MAX_ASPECT_GENE: Float = 3.;
     /// The collision shape is the hit box shrunk by this fraction of the shorter half axis, so a
     /// bug resting against food or another bug still touches it with its hit box.
     pub const COLLISION_MARGIN_PER_HALF_AXIS: Float = 0.2;
@@ -653,13 +659,13 @@ impl<T> Bug<T> {
         self.phenotype.decoration
     }
 
-    /// Half width / half length (from 1/4 to 4).
+    /// Half width / half length (from 1/8 to 8).
     pub fn aspect(&self) -> Float {
         self.phenotype.aspect
     }
 
     /// Half of the body length: the distance from the position to the front (and the back).
-    /// The body area is proportional to growth.
+    /// The body volume is proportional to growth.
     pub fn half_length(&self) -> Float {
         self.half_length
     }
@@ -667,8 +673,15 @@ impl<T> Bug<T> {
     /// Recomputes the cached [`Self::half_length`]. Must be called whenever growth or the
     /// phenotype changes.
     fn refresh_dimensions(&mut self) {
-        self.half_length =
-            (self.body.growth.unwrap() * AREA_PER_GROWTH / self.phenotype.geometry.area).sqrt();
+        self.half_length = (self.body.growth.unwrap() * *VOLUME_PER_GROWTH
+            / self.phenotype.geometry.volume)
+            .cbrt();
+    }
+
+    /// Area of the body's cross-section across the heading (frontal width × depth).
+    pub fn cross_section(&self) -> Float {
+        let l = self.half_length;
+        2. * self.half_width() * self.phenotype.geometry.depth * l
     }
 
     pub fn half_width(&self) -> Float {
@@ -725,7 +738,7 @@ impl<T> Bug<T> {
     /// The thrust is limited by the size. The work of thrust and torque is paid with ATP (less
     /// ATP, less force).
     pub(crate) fn integrate(&mut self, dt: Float) {
-        let (mass, size) = (self.mass(), self.size().unwrap());
+        let mass = self.mass();
         let l = self.half_length();
         let g = self.phenotype.geometry;
         let (forward_drag, side_drag) = (
@@ -746,7 +759,7 @@ impl<T> Bug<T> {
             forward_drag,
             mass,
             MOTION_RESPONSE_TIME,
-            MAX_THRUST_PER_SIZE * size,
+            MAX_THRUST_PER_CROSS_SECTION * self.cross_section(),
             dt,
         );
         let thrust = if wanted_thrust != 0. {
@@ -1737,9 +1750,9 @@ mod tests {
         let cost = |size, fill, shape| turn(size, fill, shape, 1., 1. / 30., 30).0;
         let small = cost(0.5, 0., BodyShape::Capsule);
         let big = cost(1., 0., BodyShape::Capsule);
-        // the area grows with growth, so lengths with its square root: the drag torque (and the
-        // cost) with growth^1.5
-        assert!(big > small * 2.5, "{small} {big}");
+        // the volume grows with growth, so lengths with its cube root: the drag torque (and the
+        // cost) grows with growth
+        assert!(big > small * 1.8, "{small} {big}");
         assert!(
             cost(1., 0.8, BodyShape::Capsule) > big,
             "a full bug is heavier"
