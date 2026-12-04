@@ -315,7 +315,6 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                             &transformation,
                             scale,
                             fill,
-                            Color::RGB(255, 183, 195),
                             species_coloring.is_some_and(|c| c.is_reference(&bug)),
                         );
 

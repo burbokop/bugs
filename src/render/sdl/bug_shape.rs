@@ -123,8 +123,9 @@ pub(crate) enum BodyFill {
     Parts(Vec<(BugColor, Float)>),
 }
 
-/// Draws the body of `bug` (its hit box) and its decoration.
-/// `reference` adds a thick outline (bug of the selected species).
+/// Draws the body of `bug` (its hit box) with an outline extending inwards (slightly darker or
+/// lighter than the fill), and its decoration. `reference` adds a thick outline (bug of the
+/// selected species).
 pub(crate) fn draw_bug<T>(
     canvas: &mut Canvas<Surface>,
     state: &DecorationState,
@@ -132,20 +133,25 @@ pub(crate) fn draw_bug<T>(
     transformation: &Matrix<Float>,
     scale: Float,
     fill: BodyFill,
-    outline: Color,
     reference: bool,
 ) {
     let center = to_screen(transformation, bug.position().into());
+    let average_fill = match &fill {
+        BodyFill::Color(c) => color_to_sdl2_rgba_color(c),
+        BodyFill::Parts(parts) => {
+            let (mut r, mut g, mut b) = (0., 0., 0.);
+            for (c, share) in parts {
+                let c = color_to_sdl2_rgba_color(c);
+                r += c.r as Float * share;
+                g += c.g as Float * share;
+                b += c.b as Float * share;
+            }
+            Color::RGB(r as u8, g as u8, b as u8)
+        }
+    };
     let pixels = bug.bounding_radius() * scale;
     if pixels < 1.5 {
-        let color = match &fill {
-            BodyFill::Color(c) => color_to_sdl2_rgba_color(c),
-            BodyFill::Parts(parts) => parts
-                .first()
-                .map(|(c, _)| color_to_sdl2_rgba_color(c))
-                .unwrap_or(outline),
-        };
-        let _ = canvas.pixel(center.x as i16, center.y as i16, color);
+        let _ = canvas.pixel(center.x as i16, center.y as i16, average_fill);
         return;
     }
 
@@ -203,7 +209,17 @@ pub(crate) fn draw_bug<T>(
             }
         }
     }
-    polygon(canvas, &outline_points, None, Some(outline));
+    // the outline extends inwards from the body's edge
+    let width = BODY_OUTLINE_PER_LENGTH * bug.reach();
+    draw_thick_outline(
+        canvas,
+        bug,
+        -width / 2.,
+        width,
+        transformation,
+        scale,
+        outline_color(average_fill),
+    );
 }
 
 /// Selection marker: the bug's outline drawn just outside its body, `0.08 ×` its length thick
@@ -215,16 +231,39 @@ pub(crate) fn draw_selection_outline<T>(
     scale: Float,
     color: Color,
 ) {
-    let width = 0.08 * bug.reach();
-    let shape = bug.hit_shape();
+    let width = SELECTION_OUTLINE_PER_LENGTH * bug.reach();
     // the middle of the line is half its width outside the body
+    draw_thick_outline(canvas, bug, width / 2., width, transformation, scale, color);
+}
+
+/// Thickness of the selection outline per unit of the bug's length.
+const SELECTION_OUTLINE_PER_LENGTH: Float = 0.08;
+/// Thickness of the body outline per unit of the bug's length (half of the selection's).
+const BODY_OUTLINE_PER_LENGTH: Float = SELECTION_OUTLINE_PER_LENGTH / 2.;
+
+/// Draws the outline of `bug`'s body grown by `offset` (negative: shrunk) as a line `width` thick
+/// (world units, at least a pixel).
+fn draw_thick_outline<T>(
+    canvas: &mut Canvas<Surface>,
+    bug: &Bug<T>,
+    offset: Float,
+    width: Float,
+    transformation: &Matrix<Float>,
+    scale: Float,
+    color: Color,
+) {
+    let shape = bug.hit_shape();
     let outline: Vec<V2> = shape
-        .with_radius(shape.radius + width / 2.)
-        .outline(((bug.bounding_radius() * scale / 6.) as usize).clamp(2, 8))
+        .with_radius((shape.radius + offset).max(0.))
+        .outline(((bug.bounding_radius() * scale / 6.) as usize).clamp(1, 8))
         .into_iter()
         .map(|p| to_screen(transformation, p))
         .collect();
     let pixels = (width * scale).max(1.);
+    if pixels <= 1.5 {
+        polygon(canvas, &outline, None, Some(color));
+        return;
+    }
     for i in 0..outline.len() {
         let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
         line(canvas, a, b, pixels, color);
@@ -233,6 +272,20 @@ pub(crate) fn draw_selection_outline<T>(
             let _ = canvas.filled_circle(a.x as i16, a.y as i16, (pixels / 2.) as i16, color);
         }
     }
+}
+
+/// A body outline color: slightly darker than a light fill, slightly lighter than a dark one.
+fn outline_color(fill: Color) -> Color {
+    let luminance = 0.299 * fill.r as Float + 0.587 * fill.g as Float + 0.114 * fill.b as Float;
+    let shade = |c: u8| -> u8 {
+        let c = c as Float;
+        (if luminance > 128. {
+            c * 0.65
+        } else {
+            c + (255. - c) * 0.45
+        }) as u8
+    };
+    Color::RGB(shade(fill.r), shade(fill.g), shade(fill.b))
 }
 
 fn draw_decoration<T>(
