@@ -1,0 +1,322 @@
+//! The physics step: motion, collisions of bugs and food.
+//!
+//! Every bug and every awake food item is a "mover". Pairs of movers are found by sweep and
+//! prune along x, pairs of a mover and sleeping food by looking up food chunks around the mover.
+//! Sleeping food is never checked against other sleeping food: it doesn't move, and whatever
+//! moves it (a collision, being placed) wakes it up for at least one step.
+
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+
+use super::Environment;
+use crate::{
+    bug::Bug,
+    chunk::{Index, RawChunkIndex},
+    physics,
+    shape::{separation, RoundedPolygon, V2},
+    utils::Float,
+};
+
+enum Obj<T> {
+    Bug(Rc<RefCell<Bug<T>>>),
+    Food(Index),
+}
+
+struct Mover<T> {
+    obj: Obj<T>,
+    /// Collision shape in world coordinates.
+    shape: RoundedPolygon,
+    center: V2,
+    /// Radius around `center` containing the whole hit box.
+    bound: Float,
+    inv_mass: Float,
+    /// Unique among all objects (bug and food ids are tagged).
+    key: u64,
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Mover(usize),
+    /// Sleeping food.
+    Food(Index),
+}
+
+fn bug_key(id: usize) -> u64 {
+    (id as u64) << 1
+}
+
+fn food_key(id: usize) -> u64 {
+    ((id as u64) << 1) | 1
+}
+
+/// Direction to separate two objects at the same position: pseudo random but deterministic,
+/// so twins born at the same spot spread out in different directions.
+fn fallback_normal(a: u64, b: u64) -> V2 {
+    let h = (a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b).wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    let angle = (h >> 11) as Float / (1u64 << 53) as Float * std::f64::consts::TAU;
+    V2::new(angle.cos(), angle.sin())
+}
+
+/// State of one side of a contact.
+struct Part {
+    shape: RoundedPolygon,
+    velocity: V2,
+    inv_mass: Float,
+    key: u64,
+}
+
+impl<T> Environment<T> {
+    /// Moves every object for `dt` seconds and resolves collisions.
+    pub(super) fn proceed_physics(&mut self, dt: Float) {
+        // bugs move (each bug is visited once: they are big, so visits are cache misses)
+        let mut movers = Vec::with_capacity(self.bugs.len());
+        for rc in self.bugs.iter() {
+            let mut bug = rc.borrow_mut();
+            bug.integrate(dt);
+            let local = bug.local_hit_shape();
+            let center: V2 = bug.position().into();
+            let heading = bug.heading();
+            movers.push(Mover {
+                obj: Obj::Bug(rc.clone()),
+                shape: local
+                    .with_radius(local.radius - bug.collision_margin())
+                    .transformed(center, heading.x, heading.y),
+                center,
+                bound: local.bounding_radius(),
+                inv_mass: 1. / bug.mass(),
+                key: bug_key(bug.id()),
+            });
+        }
+
+        // awake food glides
+        let mut food_chunks = std::mem::take(&mut self.awake_food_chunks);
+        for key in food_chunks.clone() {
+            if let Some(items) = self.food.chunk_mut(key) {
+                for food in items.iter_mut().filter(|f| f.awake) {
+                    food.integrate(dt);
+                }
+            }
+            self.food.rechunk_where(
+                key,
+                |f| f.awake,
+                |k| {
+                    food_chunks.insert(k);
+                },
+            );
+        }
+        self.collect_food_movers(&food_chunks, &mut movers);
+        let pairs = self.find_pairs(&movers);
+        for (a, b) in pairs {
+            self.resolve(&mut movers, a, b, &mut food_chunks);
+        }
+
+        // food pushed by collisions may have left its chunk (pushed food is awake)
+        for key in food_chunks.clone() {
+            self.food.rechunk_where(
+                key,
+                |f| f.awake,
+                |k| {
+                    food_chunks.insert(k);
+                },
+            );
+        }
+        self.bugs.shuffle();
+
+        // slow food falls asleep, unless it was touched: it may now overlap other sleeping food
+        for key in food_chunks {
+            let mut any_awake = false;
+            if let Some(items) = self.food.chunk_mut(key) {
+                for food in items.iter_mut().filter(|f| f.awake) {
+                    let touched = std::mem::take(&mut food.touched);
+                    if food.velocity.len_sqr() < physics::SLEEP_SPEED * physics::SLEEP_SPEED {
+                        food.velocity = V2::ZERO;
+                        food.awake = touched;
+                    }
+                    any_awake |= food.awake;
+                }
+            }
+            if any_awake {
+                self.awake_food_chunks.insert(key);
+            }
+        }
+
+        if self.iteration % 256 == 0 {
+            // extents only grow between refreshes
+            self.refresh_food_index();
+        }
+    }
+
+    fn collect_food_movers(
+        &self,
+        food_chunks: &BTreeSet<RawChunkIndex>,
+        movers: &mut Vec<Mover<T>>,
+    ) {
+        for key in food_chunks {
+            let Some(items) = self.food.chunk(*key) else {
+                continue;
+            };
+            for (item_index, food) in items.iter().enumerate().filter(|(_, f)| f.awake) {
+                let center: V2 = food.position.into();
+                movers.push(Mover {
+                    obj: Obj::Food(Index {
+                        chunk_index: *key,
+                        item_index,
+                    }),
+                    shape: RoundedPolygon::circle(center, food.collision_radius()),
+                    center,
+                    bound: food.radius().unwrap(),
+                    inv_mass: 1. / food.mass(),
+                    key: food_key(food.id),
+                });
+            }
+        }
+    }
+
+    /// Pairs whose bounding circles may overlap.
+    fn find_pairs(&self, movers: &[Mover<T>]) -> Vec<(Side, Side)> {
+        let mut pairs = Vec::new();
+
+        // movers with movers: sweep and prune along x
+        let mut order: Vec<usize> = (0..movers.len()).collect();
+        order.sort_by(|a, b| {
+            let (a, b) = (&movers[*a], &movers[*b]);
+            (a.center.x - a.bound).total_cmp(&(b.center.x - b.bound))
+        });
+        for (n, &i) in order.iter().enumerate() {
+            let a = &movers[i];
+            let max_x = a.center.x + a.bound;
+            for &j in &order[n + 1..] {
+                let b = &movers[j];
+                if b.center.x - b.bound > max_x {
+                    break;
+                }
+                let reach = a.bound + b.bound;
+                if (a.center - b.center).len_sqr() <= reach * reach {
+                    pairs.push((Side::Mover(i), Side::Mover(j)));
+                }
+            }
+        }
+
+        // movers with sleeping food around them
+        for (i, m) in movers.iter().enumerate() {
+            let r = m.bound;
+            self.food.for_each_in_rect(
+                (m.center.x - r, m.center.y - r).into(),
+                (m.center.x + r, m.center.y + r).into(),
+                |index, food| {
+                    if food.awake {
+                        return;
+                    }
+                    let reach = m.bound + food.radius().unwrap();
+                    if (m.center - V2::from(food.position)).len_sqr() <= reach * reach {
+                        pairs.push((Side::Mover(i), Side::Food(index)));
+                    }
+                },
+            );
+        }
+        pairs
+    }
+
+    fn part(&self, movers: &[Mover<T>], side: Side) -> Part {
+        match side {
+            Side::Mover(i) => {
+                let m = &movers[i];
+                let velocity = match &m.obj {
+                    Obj::Bug(rc) => rc.borrow().velocity(),
+                    Obj::Food(index) => self.food[*index].velocity,
+                };
+                Part {
+                    shape: m.shape,
+                    velocity,
+                    inv_mass: m.inv_mass,
+                    key: m.key,
+                }
+            }
+            Side::Food(index) => {
+                let food = &self.food[index];
+                Part {
+                    shape: RoundedPolygon::circle(food.position.into(), food.collision_radius()),
+                    velocity: food.velocity,
+                    inv_mass: 1. / food.mass(),
+                    key: food_key(food.id),
+                }
+            }
+        }
+    }
+
+    /// Moves `side` by `offset` and changes its velocity by `dv`.
+    fn apply(
+        &mut self,
+        movers: &mut [Mover<T>],
+        side: Side,
+        offset: V2,
+        dv: V2,
+        woken: &mut BTreeSet<RawChunkIndex>,
+    ) {
+        let food_index = match side {
+            Side::Mover(i) => {
+                let m = &mut movers[i];
+                m.center += offset;
+                m.shape = m.shape.transformed(offset, 1., 0.);
+                match &m.obj {
+                    Obj::Bug(rc) => {
+                        let mut bug = rc.borrow_mut();
+                        bug.shift(offset);
+                        bug.push(dv);
+                        return;
+                    }
+                    Obj::Food(index) => *index,
+                }
+            }
+            Side::Food(index) => index,
+        };
+        let food = &mut self.food[food_index];
+        food.position = (V2::from(food.position) + offset).into();
+        food.velocity += dv;
+        food.awake = true;
+        food.touched = true;
+        woken.insert(food_index.chunk_index);
+    }
+
+    /// Pushes the two sides apart if their collision shapes overlap. Each one is moved and
+    /// accelerated along the escape vector in proportion to the other one's mass.
+    fn resolve(
+        &mut self,
+        movers: &mut [Mover<T>],
+        a: Side,
+        b: Side,
+        woken: &mut BTreeSet<RawChunkIndex>,
+    ) {
+        let pa = self.part(movers, a);
+        let pb = self.part(movers, b);
+        let sep = separation(&pa.shape, &pb.shape, fallback_normal(pa.key, pb.key));
+        let depth = -sep.distance(pa.shape.radius, pb.shape.radius);
+        let inv_mass = pa.inv_mass + pb.inv_mass;
+        if depth <= physics::SLOP || inv_mass <= 0. {
+            return;
+        }
+        let n = sep.normal;
+        // aims below the slop, so the overlap gets within it in a few steps
+        let correction =
+            n * ((depth - physics::SLOP * 0.5) * physics::POSITION_CORRECTION / inv_mass);
+        let approach = (pb.velocity - pa.velocity).dot(n);
+        let impulse = if approach < 0. {
+            n * (-(1. + physics::RESTITUTION) * approach / inv_mass)
+        } else {
+            V2::ZERO
+        };
+        self.apply(
+            movers,
+            a,
+            -(correction * pa.inv_mass),
+            -(impulse * pa.inv_mass),
+            woken,
+        );
+        self.apply(
+            movers,
+            b,
+            correction * pb.inv_mass,
+            impulse * pb.inv_mass,
+            woken,
+        );
+    }
+}

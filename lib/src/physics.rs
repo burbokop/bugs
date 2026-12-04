@@ -15,6 +15,16 @@ pub const BUG_DRAG_PER_SIZE: Float = 120.;
 /// Linear drag coefficient of food per unit of its radius. Food of amount 1 glides with a time
 /// constant of ~0.5 seconds, larger food glides longer.
 pub const FOOD_DRAG_PER_RADIUS: Float = 0.7;
+/// Collision radius of food relative to its visual radius. Smaller, so a bug resting against
+/// food still touches it with its hit box (and can eat it).
+pub const FOOD_COLLISION_SCALE: Float = 0.9;
+/// Fraction of an overlap removed in one step by moving the colliding objects apart.
+pub const POSITION_CORRECTION: Float = 0.8;
+/// Overlap allowed without a correction. Without it an overlap shrinks geometrically but
+/// never disappears, and touching food would never fall asleep.
+pub const SLOP: Float = 0.01;
+/// Fraction of the approaching speed objects bounce off with.
+pub const RESTITUTION: Float = 0.3;
 /// Objects lighter than this are treated as if they had this mass.
 pub const MIN_MASS: Float = 1e-3;
 /// Food slower than this stops (falls asleep): it no longer moves and is not checked for
@@ -22,21 +32,47 @@ pub const MIN_MASS: Float = 1e-3;
 pub const SLEEP_SPEED: Float = 0.05;
 
 /// Advances a velocity relaxing towards `target` at rate `k` (drag coefficient / mass) for `dt`
-/// seconds. Returns the new velocity and the displacement during the step.
+/// seconds. Returns the new velocity and the displacement during the step (the integral of
+/// `target + (v - target) * exp(-k t)`).
 #[inline]
 pub fn relax(v: V2, target: V2, k: Float, dt: Float) -> (V2, V2) {
-    let decay = (-k * dt).exp();
-    let excess = v - target;
-    // integral of `excess * exp(-k t)` over the step
-    let glide = if k * dt > 1e-9 { (1. - decay) / k } else { dt };
-    (target + excess * decay, target * dt + excess * glide)
+    Relaxation::new(k, dt).apply(v, target)
 }
 
-/// Scalar version of [`relax`] (used for rotation).
-#[inline]
-pub fn relax_scalar(v: Float, target: Float, k: Float, dt: Float) -> (Float, Float) {
-    let (v, d) = relax(V2::new(v, 0.), V2::new(target, 0.), k, dt);
-    (v.x, d.x)
+/// [`relax`] with the exponential computed once, for several quantities relaxing at the same
+/// rate.
+#[derive(Debug, Clone, Copy)]
+pub struct Relaxation {
+    decay: Float,
+    glide: Float,
+    dt: Float,
+}
+
+impl Relaxation {
+    #[inline]
+    pub fn new(k: Float, dt: Float) -> Self {
+        let decay = (-k * dt).exp();
+        let glide = if k * dt > 1e-9 { (1. - decay) / k } else { dt };
+        Self { decay, glide, dt }
+    }
+
+    #[inline]
+    pub fn apply(&self, v: V2, target: V2) -> (V2, V2) {
+        let excess = v - target;
+        (
+            target + excess * self.decay,
+            target * self.dt + excess * self.glide,
+        )
+    }
+
+    #[inline]
+    pub fn apply_scalar(&self, v: Float, target: Float) -> (Float, Float) {
+        let excess = v - target;
+        (
+            target + excess * self.decay,
+            target * self.dt + excess * self.glide,
+        )
+    }
 }
 
 #[cfg(test)]

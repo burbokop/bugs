@@ -12,11 +12,11 @@ use crate::color::Color;
 use crate::genome::{self, body};
 use crate::physics;
 use crate::resources::{Resource, ResourceMap, RECIPES, RECIPE_COUNT, RECIPE_HEAT_PER_UNIT};
-use crate::shape::V2;
+use crate::shape::{BodyShape, RoundedPolygon, V2};
 use crate::species::{Member, Signature, SpeciesTags, Traits};
 use crate::{
     brain::{self, Brain, VerboseOutput},
-    environment::{Environment, EnvironmentRequest, Food, FoodCreateInfo},
+    environment::{food_radius, Environment, EnvironmentRequest, Food, FoodCreateInfo},
     math::{noneg_float, sign, AbsAsNoNeg as _, Angle, DeltaAngle, NoNeg},
     time_point::TimePoint,
     utils::Float,
@@ -83,6 +83,15 @@ pub mod physiology {
     pub const PELLET_PER_SIZE: NoNeg<Float> = noneg_float(0.5);
     /// Smallest pellet, so tiny bugs don't drop crumbs every step.
     pub const MIN_PELLET: NoNeg<Float> = noneg_float(0.05);
+
+    /// Half of the body length per unit of size. The body (hit box) spans this much forward and
+    /// backward from the bug's position.
+    pub const BODY_HALF_LENGTH_PER_SIZE: Float = 12.;
+    /// Half of the body width per unit of size.
+    pub const BODY_HALF_WIDTH_PER_SIZE: Float = 6.;
+    /// The collision shape is the hit box shrunk by this fraction of the half width, so a bug
+    /// resting against food or another bug still touches it with its hit box.
+    pub const COLLISION_MARGIN_PER_HALF_WIDTH: Float = 0.2;
 }
 
 use physiology::*;
@@ -379,6 +388,9 @@ pub struct Bug<T> {
     velocity: V2,
     /// Radians per second.
     angular_velocity: Float,
+    /// Unit vector of `rotation` (cached).
+    #[serde(skip)]
+    heading: V2,
     /// Terminal speed along the heading the thrust of the current step leads to.
     #[serde(skip)]
     target_speed: Float,
@@ -498,6 +510,7 @@ impl<T> Bug<T> {
             rotation,
             velocity: V2::ZERO,
             angular_velocity: 0.,
+            heading: V2::new(rotation.cos(), rotation.sin()),
             target_speed: 0.,
             target_angular_velocity: 0.,
             body,
@@ -588,23 +601,61 @@ impl<T> Bug<T> {
             .max(physics::MIN_MASS)
     }
 
+    pub fn body_shape(&self) -> BodyShape {
+        BodyShape::Capsule
+    }
+
+    /// Half of the body length: the distance from the position to the front (and the back).
+    pub fn half_length(&self) -> Float {
+        BODY_HALF_LENGTH_PER_SIZE * self.size().unwrap()
+    }
+
+    pub fn half_width(&self) -> Float {
+        BODY_HALF_WIDTH_PER_SIZE * self.size().unwrap()
+    }
+
+    /// The body relative to the bug's position, facing +x.
+    pub fn local_hit_shape(&self) -> RoundedPolygon {
+        self.body_shape()
+            .polygon(self.half_length(), self.half_width())
+    }
+
+    /// The body in world coordinates. It is both the visual border and the hit box for eating
+    /// and draining.
+    pub fn hit_shape(&self) -> RoundedPolygon {
+        self.local_hit_shape()
+            .transformed(self.position.into(), self.heading.x, self.heading.y)
+    }
+
+    /// How much smaller (in rounding radius) the collision shape is than [`Self::hit_shape`].
+    pub(crate) fn collision_margin(&self) -> Float {
+        COLLISION_MARGIN_PER_HALF_WIDTH * self.half_width()
+    }
+
     /// Drag rate (drag coefficient / mass, see [`physics`]).
     fn drag_rate(&self) -> Float {
         physics::BUG_DRAG_PER_SIZE * self.size().unwrap() / self.mass()
     }
 
+    /// Unit vector of the heading.
+    pub fn heading(&self) -> V2 {
+        self.heading
+    }
+
     /// Moves the bug for `dt` seconds under its thrust, torque and drag.
     pub(crate) fn integrate(&mut self, dt: Float) {
-        let k = self.drag_rate();
-        let heading = V2::new(self.rotation.cos(), self.rotation.sin());
+        let relaxation = physics::Relaxation::new(self.drag_rate(), dt);
         let (velocity, displacement) =
-            physics::relax(self.velocity, heading * self.target_speed, k, dt);
+            relaxation.apply(self.velocity, self.heading * self.target_speed);
         self.velocity = velocity;
         self.position = (V2::from(self.position) + displacement).into();
         let (angular_velocity, turn) =
-            physics::relax_scalar(self.angular_velocity, self.target_angular_velocity, k, dt);
+            relaxation.apply_scalar(self.angular_velocity, self.target_angular_velocity);
         self.angular_velocity = angular_velocity;
-        self.rotation += DeltaAngle::from_radians(turn);
+        if turn != 0. {
+            self.rotation += DeltaAngle::from_radians(turn);
+            self.heading = V2::new(self.rotation.cos(), self.rotation.sin());
+        }
     }
 
     /// Changes the velocity by `dv`.
@@ -1247,8 +1298,11 @@ impl<T> Bug<T> {
             // every resource is dropped as its own pellet
             if self.expelled.total() >= self.pellet_size() {
                 let expelled = self.expelled.take_all();
+                // behind the bug, so it doesn't have to push its own pellets away
+                let behind = V2::from(self.position)
+                    - self.heading * (self.half_length() + food_radius(expelled.total()).unwrap());
                 requests.extend(
-                    FoodCreateInfo::split(self.position, &expelled, Some(self.id), self.rotation)
+                    FoodCreateInfo::split(behind.into(), &expelled, Some(self.id), self.rotation)
                         .into_iter()
                         .map(EnvironmentRequest::PlaceFood),
                 );

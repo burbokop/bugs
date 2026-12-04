@@ -13,7 +13,7 @@ use crate::{
     EnvironmentDisplayMode, Tool, NUKE_RADIUS,
 };
 use bugs_lib::{
-    environment::Environment,
+    environment::{Environment, BUG_CHUNK_SIZE, FOOD_CHUNK_SIZE},
     food_source::FoodSourceShape,
     math::{noneg_float, Complex, DeltaAngle, Matrix, Point, Rect, Size},
     range::Range,
@@ -552,6 +552,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                             let chunks_info: Option<(
                                 Box<dyn Iterator<Item = (isize, isize)>>,
                                 Color,
+                                Float,
                             )> = match environment_display_mode {
                                 EnvironmentDisplayMode::FoodChunks => Some((
                                     Box::new(environment.food_chunks_circular_traverse_iter(
@@ -559,6 +560,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                                         bug.vision_range(),
                                     )),
                                     Color::RGB(255, 0, 0),
+                                    FOOD_CHUNK_SIZE as Float,
                                 )),
                                 EnvironmentDisplayMode::BugChunks => Some((
                                     Box::new(environment.bug_chunks_circular_traverse_iter(
@@ -566,18 +568,19 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                                         bug.vision_range(),
                                     )),
                                     Color::RGB(255, 255, 0),
+                                    BUG_CHUNK_SIZE as Float,
                                 )),
                                 _ => None,
                             };
 
-                            if let Some((chunks_iter, chunks_color)) = chunks_info {
+                            if let Some((chunks_iter, chunks_color, chunk_size)) = chunks_info {
                                 for (i, (x, y)) in chunks_iter.enumerate() {
                                     let rect = &transformation
                                         * &Rect::from((
-                                            x as Float * 256.,
-                                            y as Float * 256.,
-                                            256.,
-                                            256.,
+                                            x as Float * chunk_size,
+                                            y as Float * chunk_size,
+                                            chunk_size,
+                                            chunk_size,
                                         ));
                                     canvas.set_draw_color(chunks_color);
                                     canvas.draw_rect(rect_to_sdl2_rect(&rect)).unwrap();
