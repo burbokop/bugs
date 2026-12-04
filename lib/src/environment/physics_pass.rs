@@ -178,11 +178,11 @@ impl<T> Environment<T> {
                         chunk_index: *key,
                         item_index,
                     }),
-                    shape: RoundedPolygon::circle(center, food.collision_radius()),
+                    shape: RoundedPolygon::circle(center, food.radius().unwrap()),
                     center,
                     bound: food.radius().unwrap() * (1. + physics::FOOD_ATTRACTION_RANGE),
                     inv_mass: 1. / food.mass(),
-                    hit_margin: food.radius().unwrap() - food.collision_radius(),
+                    hit_margin: 0.,
                     key: food_key(food.id),
                 });
             }
@@ -254,8 +254,8 @@ impl<T> Environment<T> {
             Side::Food(index) => {
                 let food = &self.food[index];
                 Part {
-                    shape: RoundedPolygon::circle(food.position.into(), food.collision_radius()),
-                    hit_margin: food.radius().unwrap() - food.collision_radius(),
+                    shape: RoundedPolygon::circle(food.position.into(), food.radius().unwrap()),
+                    hit_margin: 0.,
                     velocity: food.velocity,
                     inv_mass: 1. / food.mass(),
                     key: food_key(food.id),
@@ -430,11 +430,8 @@ impl<T> Environment<T> {
             food.awake = true;
             food.touched = true;
             let radius = food.radius().unwrap();
-            let (center, collision_radius, mass) = (
-                V2::from(food.position),
-                food.collision_radius(),
-                food.mass(),
-            );
+            let (center, collision_radius, mass) =
+                (V2::from(food.position), food.radius().unwrap(), food.mass());
             self.food.grow_extent(keep.chunk_index, radius);
             woken.insert(keep.chunk_index);
             for (side, alive) in [(keep_side, true), (gone_side, false)] {

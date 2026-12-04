@@ -908,7 +908,7 @@ pub fn main() -> Result<(), PlatformError> {
                                         .input
                                         .nearest_bug
                                         .as_ref()
-                                        .map(|x| x.dst)
+                                        .map(|x| x.gap)
                                         .unwrap_or(noneg_float(1.))
                                         .unwrap()
                                         as f32,
@@ -916,7 +916,7 @@ pub fn main() -> Result<(), PlatformError> {
                                         .input
                                         .nearest_food
                                         .as_ref()
-                                        .map(|x| x.dst)
+                                        .map(|x| x.gap)
                                         .unwrap_or(noneg_float(1.))
                                         .unwrap()
                                         as f32,

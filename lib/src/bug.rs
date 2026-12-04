@@ -12,7 +12,9 @@ use crate::color::Color;
 use crate::genome::{self, body};
 use crate::physics;
 use crate::resources::{Resource, ResourceMap, RECIPES, RECIPE_COUNT, RECIPE_HEAT_PER_UNIT};
-use crate::shape::{BodyGeometry, BodyShape, Decoration, RoundedPolygon, V2};
+use crate::shape::{
+    point_separation, separation, BodyGeometry, BodyShape, Decoration, RoundedPolygon, V2,
+};
 use crate::species::{Member, Signature, SpeciesTags, Traits};
 use crate::{
     brain::{self, Brain, VerboseOutput},
@@ -722,6 +724,13 @@ impl<T> Bug<T> {
             .transformed(self.position.into(), self.heading.x, self.heading.y)
     }
 
+    /// The collision shape in world coordinates: the hit box shrunk by
+    /// [`Self::collision_margin`].
+    pub fn collision_shape(&self) -> RoundedPolygon {
+        let hit = self.hit_shape();
+        hit.with_radius(hit.radius - self.collision_margin())
+    }
+
     /// How much smaller (in rounding radius) the collision shape is than [`Self::hit_shape`].
     pub(crate) fn collision_margin(&self) -> Float {
         COLLISION_MARGIN_PER_HALF_AXIS * self.half_length() * self.phenotype.aspect.min(1.)
@@ -1261,25 +1270,36 @@ impl<T> Bug<T> {
 
         // what the bug sees only feeds its brain: eating and draining work by touch
         let reach = noneg_float(self.reach());
-        let nearest_food = self
-            .find_nearest_food_in_vision_arc(env)
-            .map(|(food, dst)| brain::FoodInfo {
-                dst,
-                direction: self.direction_to_food(food),
-                relative_radius: relative(food.radius(), reach),
-                appetite: self.phenotype.consumption[food.resource().index()],
-            });
-
-        let nearest_bug =
-            self.find_nearest_bug_in_vision_arc(env)
-                .map(|(bug, dst)| brain::BugInfo {
-                    dst,
-                    direction: self.direction_to_bug(&bug),
-                    color: bug.color().clone(),
-                    relative_radius: relative(noneg_float(bug.reach()), reach),
-                    shape: bug.body_shape(),
-                    decoration: bug.decoration(),
+        // distances are gaps between collision surfaces (0 when touching)
+        let own = self.collision_shape();
+        let surface_gap = |distance: Float| NoNeg::wrap(distance.max(0.)).unwrap();
+        let nearest_food =
+            self.find_nearest_food_in_vision_arc(env)
+                .map(|(food, _)| brain::FoodInfo {
+                    gap: surface_gap(
+                        point_separation(&own, food.position().into(), self.heading)
+                            .distance(own.radius, food.radius().unwrap()),
+                    ),
+                    direction: self.direction_to_food(food),
+                    relative_radius: relative(food.radius(), reach),
+                    appetite: self.phenotype.consumption[food.resource().index()],
                 });
+
+        let nearest_bug = self
+            .find_nearest_bug_in_vision_arc(env)
+            .map(|(bug, _)| brain::BugInfo {
+                gap: {
+                    let other = bug.collision_shape();
+                    surface_gap(
+                        separation(&own, &other, self.heading).distance(own.radius, other.radius),
+                    )
+                },
+                direction: self.direction_to_bug(&bug),
+                color: bug.color().clone(),
+                relative_radius: relative(noneg_float(bug.reach()), reach),
+                shape: bug.body_shape(),
+                decoration: bug.decoration(),
+            });
 
         let brain_input = brain::Input {
             resources: self.body.resources,

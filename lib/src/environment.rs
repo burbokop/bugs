@@ -98,11 +98,6 @@ impl Food {
         self.amount.unwrap().max(physics::MIN_MASS)
     }
 
-    /// Radius of the collision circle, slightly smaller than the visual one.
-    pub(crate) fn collision_radius(&self) -> Float {
-        self.radius().unwrap() * physics::FOOD_COLLISION_SCALE
-    }
-
     /// Glides for `dt` seconds, slowed down by drag.
     pub(crate) fn integrate(&mut self, dt: Float) {
         let k = physics::FOOD_DRAG_PER_RADIUS * self.radius().unwrap() / self.mass();
@@ -1227,7 +1222,7 @@ mod tests {
         );
         let d = s.distance(
             bug.hit_shape().radius - bug.collision_margin(),
-            food.collision_radius(),
+            food.radius().unwrap(),
         );
         assert!(d > -0.1, "food is still inside the bug by {}", -d);
         // light food is pushed, the heavy bug barely moves
@@ -1283,6 +1278,57 @@ mod tests {
         assert_eq!(env.food().count(), 3);
         let total: Float = env.food().map(|f| f.amount().unwrap()).sum();
         assert!((total - 6.).abs() < 1e-9);
+    }
+
+    #[test]
+    fn big_and_small_food_of_different_resources_do_not_overlap() {
+        use Resource::*;
+        // radius ~17.8 and ~1.3, overlapping by 2
+        let mut env = food_env(vec![
+            (0., 0., Sugar, 40., None),
+            (17., 0., Ammonia, 0.2, None),
+        ]);
+        let mut rng = Pcg64::seed_from_u64(0);
+        for _ in 0..60 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        let food: Vec<_> = env.food().collect();
+        let gap = (V2::from(food[0].position()) - V2::from(food[1].position())).len()
+            - food[0].radius().unwrap()
+            - food[1].radius().unwrap();
+        assert!(
+            gap > -2. * physics::SLOP,
+            "visual circles overlap by {}",
+            -gap
+        );
+    }
+
+    #[test]
+    fn brain_sees_no_gap_to_food_it_touches() {
+        let mut env = Environment::new(
+            StaticTimePoint::default(),
+            vec![FoodCreateInfo {
+                position: (13., 0.).into(),
+                resource: Resource::Hydrocarbon,
+                amount: noneg_float(30.),
+                emitter: None,
+            }],
+            vec![],
+            vec![BugCreateInfo {
+                chromosome: founder_chromosome(&[]),
+                position: (0., 0.).into(),
+                rotation: Angle::from_radians(0.),
+            }],
+        );
+        let mut rng = Pcg64::seed_from_u64(0);
+        for _ in 0..10 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        let bug = env.find_bug_by_id(0).unwrap();
+        let input = &bug.last_brain_log().as_ref().unwrap().input;
+        let gap = input.nearest_food.as_ref().unwrap().gap.unwrap();
+        assert!(gap < 0.1, "{gap}");
+        assert!(!bug.last_reactor_log().intake.is_empty(), "it eats");
     }
 
     #[test]
