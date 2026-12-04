@@ -38,7 +38,7 @@ fn draw_drain_links<T>(
     transformation: &Matrix<Float>,
     scale: Float,
 ) {
-    // more than the longest possible link (drain reaches within the eat range)
+    // more than the longest possible link (a drainer touches its target)
     const MAX_LINK_LENGTH: Float = 128.;
     const DOTS: usize = 4;
     let time = std::time::SystemTime::now()
@@ -288,14 +288,6 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     EnvironmentDisplayMode::Diet => {}
                 }
 
-                draw_drain_links(
-                    &mut canvas,
-                    environment,
-                    &view_port_rect_in_world_space,
-                    &transformation,
-                    scale,
-                );
-
                 canvas.set_draw_color(Color::RGB(255, 183, 195));
                 for bug in environment.bugs() {
                     let position = &transformation * &bug.position();
@@ -524,6 +516,16 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                     }
                 }
                 self.decorations.end_frame();
+
+                // on top of the bugs: a drainer touches its target, so the line between their
+                // centers runs over both bodies
+                draw_drain_links(
+                    &mut canvas,
+                    environment,
+                    &view_port_rect_in_world_space,
+                    &transformation,
+                    scale,
+                );
             }
 
             if let Some(tool_action_point) = tool_action_point {
