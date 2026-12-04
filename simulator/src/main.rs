@@ -2,7 +2,7 @@
 
 use bugs_lib::{
     env_presets,
-    environment::SeededEnvironment,
+    environment::{Rules, SeededEnvironment},
     time_point::{StaticTimePoint, TimePoint as _},
     utils::{pretty_duration, Float},
 };
@@ -39,6 +39,9 @@ struct NewCommand {
     /// If true, continuously checks memory in another thread and panics if it reaches maximum
     #[arg(long, action = ArgAction::Set, default_value = "true")]
     check_memory_usage: bool,
+    /// Metabolic rates grow with size^0.75 (Kleiber's law): small bugs live faster
+    #[arg(long)]
+    kleiber: bool,
 }
 
 /// Loads simulation environment from json save file
@@ -77,7 +80,10 @@ fn main() {
                 env_presets::less_food_further_from_center(
                     the_beginning_of_times.clone(),
                     Seeder::from(command.seed).make_seed(),
-                ),
+                )
+                .with_rules(Rules {
+                    kleiber: command.kleiber,
+                }),
                 command.timeout,
                 command.check_memory_usage,
             )

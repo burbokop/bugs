@@ -4,7 +4,7 @@ use app_utils::{color_to_slint_rgba_f32_color, RateMeter, StepClock};
 use bugs_lib::brain;
 use bugs_lib::color::Color;
 use bugs_lib::env_presets;
-use bugs_lib::environment::SeededEnvironment;
+use bugs_lib::environment::{Rules, SeededEnvironment};
 use bugs_lib::genome::GeneRegion;
 use bugs_lib::math::{noneg_float, Angle, NoNeg, Point};
 use bugs_lib::species::{Method, SpeciesId, TreeFilter};
@@ -244,6 +244,9 @@ struct NewCommand {
     env_preset: EnvPreset,
     #[arg(short, long)]
     renderer: Renderer,
+    /// Metabolic rates grow with size^0.75 (Kleiber's law): small bugs live faster
+    #[arg(long)]
+    kleiber: bool,
 }
 
 /// Loads simulation environment from json save file
@@ -262,6 +265,9 @@ pub fn main() -> Result<(), PlatformError> {
             let exe_dir = exe_path.parent().unwrap();
             let save_path = exe_dir.join("save.json");
 
+            let rules = Rules {
+                kleiber: command.kleiber,
+            };
             (
                 save_path,
                 match command.env_preset {
@@ -273,7 +279,8 @@ pub fn main() -> Result<(), PlatformError> {
                         StaticTimePoint::default(),
                         rand::rng().random(),
                     ),
-                },
+                }
+                .with_rules(rules),
                 command.renderer,
             )
         }

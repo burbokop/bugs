@@ -16,7 +16,7 @@ use crate::shape::{BodyGeometry, BodyShape, Decoration, RoundedPolygon, V2};
 use crate::species::{Member, Signature, SpeciesTags, Traits};
 use crate::{
     brain::{self, Brain, VerboseOutput},
-    environment::{food_radius, Environment, EnvironmentRequest, Food, FoodCreateInfo},
+    environment::{food_radius, Environment, EnvironmentRequest, Food, FoodCreateInfo, Rules},
     math::{noneg_float, sign, AbsAsNoNeg as _, Angle, DeltaAngle, NoNeg},
     time_point::TimePoint,
     utils::Float,
@@ -83,9 +83,10 @@ pub mod physiology {
     /// whatever touches it: three typical items for a founder. A wide body touching many items
     /// in dense food eats faster than a slender one.
     pub const EAT_CAPACITY_PER_SIZE: NoNeg<Float> = noneg_float(0.9);
-    /// Metabolic rates (bio reactor, eating capacity, growth and embryo investment, drain, basal
-    /// metabolism and upkeep) grow with `size^KLEIBER_EXPONENT` (Kleiber's law): per unit of
-    /// tissue small bugs live faster. Founders (size 1) are unaffected.
+    /// In worlds following Kleiber's law (see [`crate::environment::Rules`]) metabolic rates (bio
+    /// reactor, eating capacity, growth and embryo investment, drain, basal metabolism and
+    /// upkeep) grow with `size^KLEIBER_EXPONENT`: per unit of tissue small bugs live faster.
+    /// Founders (size 1) are unaffected.
     pub const KLEIBER_EXPONENT: Float = 0.75;
     pub const RECIPE_RATE_PER_SIZE: NoNeg<Float> = noneg_float(0.3);
     pub const GROWTH_RATE_PER_SIZE: NoNeg<Float> = noneg_float(0.5);
@@ -899,13 +900,18 @@ impl<T> Bug<T> {
     }
 
     /// ATP per second this bug pays to maintain its metabolic machinery.
-    pub fn upkeep(&self) -> NoNeg<Float> {
-        self.phenotype.upkeep_per_size * self.metabolic_size()
+    pub fn upkeep(&self, rules: &Rules) -> NoNeg<Float> {
+        self.phenotype.upkeep_per_size * self.metabolic_size(rules)
     }
 
-    /// Size which metabolic rates scale with: `size^KLEIBER_EXPONENT`.
-    pub fn metabolic_size(&self) -> NoNeg<Float> {
-        NoNeg::wrap(self.size().unwrap().powf(KLEIBER_EXPONENT)).unwrap()
+    /// Size which metabolic rates scale with: `size^KLEIBER_EXPONENT` if the world follows
+    /// Kleiber's law, the size otherwise.
+    pub fn metabolic_size(&self, rules: &Rules) -> NoNeg<Float> {
+        if rules.kleiber {
+            NoNeg::wrap(self.size().unwrap().powf(KLEIBER_EXPONENT)).unwrap()
+        } else {
+            self.size()
+        }
     }
 
     pub fn enzyme_level(&self, recipe: usize) -> NoNeg<Float> {
@@ -1303,8 +1309,8 @@ impl<T> Bug<T> {
             activations,
         } = self.brain.proceed_verbosely(brain_input.clone());
 
-        // Kleiber: rates grow slower than tissue
-        let size = self.metabolic_size();
+        // with Kleiber's law rates grow slower than tissue
+        let size = self.metabolic_size(env.rules());
         self.step_seconds = t.unwrap();
 
         /* bio reactor */
@@ -1813,6 +1819,17 @@ mod tests {
             assert!(w.windows(2).all(|p| p[1] >= p[0] - 1e-9), "{dt}: {w:?}");
             assert!(w.iter().all(|x| *x <= 2. + 1e-9), "{dt}: {w:?}");
         }
+    }
+
+    #[test]
+    fn kleiber_rule_scales_metabolic_rates() {
+        let mut bug = bug_with_embryo(Default::default(), Body::default());
+        bug.body.growth = noneg_float(2.5);
+        let size = bug.size().unwrap();
+        assert_eq!(size, 0.25);
+        assert_eq!(bug.metabolic_size(&Rules::default()).unwrap(), size);
+        let kleiber = bug.metabolic_size(&Rules { kleiber: true }).unwrap();
+        assert!((kleiber - size.powf(KLEIBER_EXPONENT)).abs() < 1e-12);
     }
 
     #[test]
