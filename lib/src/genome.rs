@@ -45,8 +45,10 @@ pub mod body {
     pub const DRAIN: usize = ENZYME.end;
     /// One gene per body shape: the largest one wins (see [`crate::shape::BodyShape::ALL`]).
     pub const SHAPE: Range<usize> = DRAIN + 1..DRAIN + 1 + crate::shape::BodyShape::COUNT;
+    /// One gene per decoration: the largest one wins (see [`crate::shape::Decoration::ALL`]).
+    pub const DECORATION: Range<usize> = SHAPE.end..SHAPE.end + crate::shape::Decoration::COUNT;
     /// First gene not used by any trait.
-    pub const UNUSED_START: usize = SHAPE.end;
+    pub const UNUSED_START: usize = DECORATION.end;
 
     pub const fn provision(r: Resource) -> usize {
         PROVISION.start + r.index()
@@ -109,6 +111,7 @@ pub enum GeneRegion {
     Enzyme,
     Drain,
     Shape,
+    Decoration,
     Unused,
 }
 
@@ -144,6 +147,7 @@ impl GeneRegion {
             i if body::ENZYME.contains(&i) => Self::Enzyme,
             body::DRAIN => Self::Drain,
             i if body::SHAPE.contains(&i) => Self::Shape,
+            i if body::DECORATION.contains(&i) => Self::Decoration,
             _ => Self::Unused,
         }
     }

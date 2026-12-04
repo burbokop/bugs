@@ -1,4 +1,5 @@
 mod brain_render_model;
+pub(crate) mod bug_shape;
 mod convertions;
 mod draw;
 mod environment_render_model;

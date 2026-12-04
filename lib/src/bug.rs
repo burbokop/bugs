@@ -12,7 +12,7 @@ use crate::color::Color;
 use crate::genome::{self, body};
 use crate::physics;
 use crate::resources::{Resource, ResourceMap, RECIPES, RECIPE_COUNT, RECIPE_HEAT_PER_UNIT};
-use crate::shape::{BodyShape, RoundedPolygon, V2};
+use crate::shape::{BodyShape, Decoration, RoundedPolygon, V2};
 use crate::species::{Member, Signature, SpeciesTags, Traits};
 use crate::{
     brain::{self, Brain, VerboseOutput},
@@ -256,6 +256,7 @@ struct Phenotype {
     /// Bit `r.index()` is set for every resource `r` this phenotype can consume.
     diet_mask: u8,
     body_shape: BodyShape,
+    decoration: Decoration,
 }
 
 impl Phenotype {
@@ -318,6 +319,7 @@ impl Phenotype {
             drain_strength: ability(body::DRAIN),
             // disabled abilities cost nothing
             body_shape: BodyShape::ALL[argmax(&genes[body::SHAPE])],
+            decoration: Decoration::ALL[argmax(&genes[body::DECORATION])],
             diet_mask: (0..Resource::COUNT).fold(0, |mask, i| {
                 mask | (((ability(body::CONSUMPTION.start + i) > noneg_float(0.)) as u8) << i)
             }),
@@ -611,6 +613,10 @@ impl<T> Bug<T> {
 
     pub fn body_shape(&self) -> BodyShape {
         self.phenotype.body_shape
+    }
+
+    pub fn decoration(&self) -> Decoration {
+        self.phenotype.decoration
     }
 
     /// Half of the body length: the distance from the position to the front (and the back).
@@ -1094,6 +1100,8 @@ impl<T> Bug<T> {
                     direction: self.direction_to_bug(&bug),
                     color: bug.color().clone(),
                     relative_radius: relative(noneg_float(bug.half_length()), reach),
+                    shape: bug.body_shape(),
+                    decoration: bug.decoration(),
                 });
 
         let brain_input = brain::Input {
