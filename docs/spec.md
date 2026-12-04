@@ -186,6 +186,8 @@ Both founders also steer towards visible food. They expel acetate and ammonia. T
 
 Physiology constants live in `bug::physiology`. To tune them, use `cargo test --release -p bugs-lib print_population -- --ignored --nocapture`, which prints population and metabolism statistics.
 
+**Profiling (December 2026).** Following the performance optimization process, a `perf` profile of the application on a circle preset save (2017 bugs, 43 460 food items, most bugs in barren regions: 75% of food searches find nothing) showed the nearest food search at 37% of the simulation thread: walking rings of mostly empty 64×64 chunks, widened by the largest food radius (135, one blob). Benchmarks were added for it (`find_nearest_food (dense, one giant)`, `find_nearest_food (sparse, long sight)`, `iterate bugs (2000 bugs, spread)`; `fixed world 30 steps` now warms up first, it used to measure the initial merging of overlapping food). Fixed with coarse cells, the kept chunk order and recomputing body lengths only when growth changes: long sight searches -97%, searches with a giant -39%, iterating spread bugs -64%, food searches of that save -55% (searches finding nothing -65%); dense searches unchanged, the fixed world within noise (+2%).
+
 **Saves.** Saves made before this feature are not compatible.
 
 ### Rendering performance ☐
@@ -257,7 +259,7 @@ The inspiration for this feature comes from several problems. First one is that,
 - Touching food of the same resource merges into the heavier item: amounts add up, the position is the center of mass and momentum is conserved. The emitter is kept if both had the same one, otherwise it's cleared.
 - Food of the same resource closer than a tenth of the smaller radius attracts (acceleration 2 for the lighter item), so close items tend to merge. In the default preset the number of food items drops by ~20% in the first minute and keeps falling as food clumps.
 
-**Chunks.** Chunk storage is sparse (a hash map of non-empty chunks with a deterministic hasher, iterated in sorted order, so loading a save keeps the order of items). Food chunks are 64×64, bug chunks 256×256.
+**Chunks.** Chunk storage is sparse (a hash map of non-empty chunks with a deterministic hasher, iterated in sorted order, so loading a save keeps the order of items; the sorted order is kept up to date instead of sorting on every iteration). Food chunks are 64×64, bug chunks 256×256. Chunks are grouped 8×8 into coarse cells which count their items and know their largest item: nearest searches walk coarse cells ring by ring and skip empty regions as a whole, so searches in barren regions, with long vision ranges or with giant food around cost a handful of lookups. Area queries of the physics pass look chunks up directly when the area is small.
 
 **Rendering.** The SDL renderer draws bodies as their outlines, the diet mode as sectors, short swaying hairs, a waving flagellum and tentacles simulated as verlet ropes. Ropes are simulated by the renderer only for bugs it draws, so they cost the simulation nothing. Clicks select the bug whose body is under the pointer. The Vulkan renderer only draws chunk densities.
 
@@ -268,5 +270,7 @@ The inspiration for this feature comes from several problems. First one is that,
 - Proportions are selected: slender bodies dominate in the long run. Eating by contact length keeps wide bodies alive longer (seed 42: 15 wide at 30 minutes instead of 2) but they still decline.
 - The default world peaks at ~600 bugs and settles at 30-75 after an hour (~75 before physical motion). That level is set by how much hydrocarbon the food sources produce: after the boom bugs eat ~0.01 per second, about what they burn, and most remaining food is acetate nobody eats yet. Halving the price of motion didn't raise it. At that population size drift decides which lineages survive.
 - In the default world nothing but capsules appears within 2 hours: a founder's capsule gene is 1, so another shape needs several mutations.
+
+**Profiling (December 2026).** Following the performance optimization process, a `perf` profile of the application on a circle preset save (2017 bugs, 43 460 food items, most bugs in barren regions: 75% of food searches find nothing) showed the nearest food search at 37% of the simulation thread: walking rings of mostly empty 64×64 chunks, widened by the largest food radius (135, one blob). Benchmarks were added for it (`find_nearest_food (dense, one giant)`, `find_nearest_food (sparse, long sight)`, `iterate bugs (2000 bugs, spread)`; `fixed world 30 steps` now warms up first, it used to measure the initial merging of overlapping food). Fixed with coarse cells, the kept chunk order and recomputing body lengths only when growth changes: long sight searches -97%, searches with a giant -39%, iterating spread bugs -64%, food searches of that save -55% (searches finding nothing -65%); dense searches unchanged, the fixed world within noise (+2%).
 
 **Saves.** Saves made before this feature are not compatible.

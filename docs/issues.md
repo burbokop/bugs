@@ -12,3 +12,10 @@ It isn't fixed yet because eating and draining rely on the overlap.
 - **Contact tolerance.** A bug eats or drains when the gap between collision surfaces is below a small contact distance (e.g. 0.3, or 2% of its length). Collisions keep resting objects within the slop of each other, so pushing against food counts as contact. Nothing visible changes.
 - **Suction.** Without a margin, food a bug stops pushing glides away and contact breaks. A small attraction between a bug and edible food it touches (like the attraction between food of the same resource) would hold the food while it is eaten, rewarding bugs that stop at food (they evolve to: the brain's food distance is the gap between collision surfaces).
 - **A mouth** (optional). Only the front part of the outline eats and drains: steering matters more, wide sweepers get the whole front edge. It reverses part of "eat anything you touch", so it is a design decision of its own.
+
+### Performance problems found by profiling (December 2026)
+
+A `perf` profile of the application (circle preset save: 2017 bugs, 43 460 food items) found these costs outside the Kinematic feature, so they weren't fixed on its branch:
+- **Brain: ~12% of the simulation thread** (the forward pass ~8%, `Brain::proceed_verbosely` ~4%). Every bug stores all activations of its net every step (`BrainLog`), but only the selected bug's are ever shown. Storing inputs and outputs and computing activations on demand in the UI would save part of it.
+- **Species clustering: ~5% of the samples on the efficiency cores** (`Signature::distance` from `ClusteringSpeciation::find_clusters` during reclustering).
+- **Rendering: ~19% of the main thread's samples** in the GPU driver and SDL: the SDL canvas is uploaded into a new Slint image (`tex_sub_image_2d` via femtovg) every frame. See "Rendering performance" in `spec.md`.
