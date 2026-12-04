@@ -1270,6 +1270,30 @@ mod tests {
     }
 
     #[test]
+    fn founder_reaches_food_beside_it() {
+        // food to the side, close: a bug which turns too slowly circles around it
+        for (x, y) in [(0., 15.), (5., -12.), (-10., 10.), (0., 30.)] {
+            let mut env = Environment::new(
+                StaticTimePoint::default(),
+                vec![FoodCreateInfo::hydrocarbon((x, y).into(), noneg_float(1.))],
+                vec![],
+                vec![BugCreateInfo {
+                    chromosome: founder_chromosome(&founder_locomotion()),
+                    position: (0., 0.).into(),
+                    rotation: Angle::from_radians(0.),
+                }],
+            );
+            let mut rng = Pcg64::seed_from_u64(0);
+            // 10 seconds
+            for _ in 0..300 {
+                env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+            }
+            let left = env.food().map(|f| f.amount().unwrap()).sum::<Float>();
+            assert!(left < 0.5, "food at ({x}, {y}): {left} left");
+        }
+    }
+
+    #[test]
     fn bug_eats_food_touching_its_back() {
         // a narrow vision arc looking forward, the food is right behind
         let mut chromosome = founder_chromosome(&[]);
@@ -1392,9 +1416,9 @@ mod tests {
             assert_eq!(env.speciation().registry(method).len(), 3);
         }
 
-        // ~14.7 simulated minutes: both methods split by then (at ~13.3 minutes, ~10% margin),
+        // ~11.1 simulated minutes: both methods split by then (at ~10.1 minutes, ~10% margin),
         // while the population (and so the cost of a step) is still far below its peak.
-        for i in 0..26_500 {
+        for i in 0..20_000 {
             env.proceed(Duration::from_millis(1000 / 30));
             if i % 500 == 0 {
                 assert_species_in_sync(&env);

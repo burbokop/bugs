@@ -217,6 +217,7 @@ The inspiration for this feature comes from several problems. First one is that,
 **Kinematics** (`lib/src/physics.rs`). Bugs and food have a position, a velocity and a mass: a bug's body, embryo and pending expelled resources, a food item's amount.
 - Drag is `-c v` with `c = 120 × size` for bugs and `0.7 × radius` for food. It is integrated exactly (exponential relaxation), which stays stable for long steps.
 - Bugs move by thrust: the brain's velocity output is the terminal velocity of the thrust (so ATP costs per distance stay as before). Rotation works the same way with a torque towards the wanted angular velocity, relaxing at the same rate.
+- The wanted angular velocity is `2 × the remaining turn` (per second), capped by the rotation velocity output (`ROTATION_GAIN`). It used to be `0.1 ×`: with inertia and a bug that keeps moving, such a slow turn makes it circle around food beside it instead of reaching it.
 - Collisions don't spin objects.
 
 **Physics pass** (`lib/src/environment/physics_pass.rs`), at the end of every step, after requests:

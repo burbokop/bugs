@@ -52,6 +52,9 @@ pub mod physiology {
     pub const ENZYME_UPKEEP: NoNeg<Float> = noneg_float(0.0002);
     pub const CONSUMPTION_UPKEEP: NoNeg<Float> = noneg_float(0.0001);
     pub const DRAIN_UPKEEP: NoNeg<Float> = noneg_float(0.0002);
+    /// Wanted angular velocity per radian of the remaining turn (capped by the rotation velocity
+    /// output). With a slower turn, bugs moving forward circle around food beside them.
+    pub const ROTATION_GAIN: Float = 2.;
     pub const MOTION_ATP_PER_DISTANCE_PER_SIZE: NoNeg<Float> = noneg_float(0.0005);
     pub const ROTATION_ATP_PER_RADIAN_PER_SIZE: NoNeg<Float> = noneg_float(0.0005);
 
@@ -1171,10 +1174,8 @@ impl<T> Bug<T> {
 
             self.target_angular_velocity = if raw_delta.abs() > 0.001 {
                 let wanted = sign(raw_delta)
-                    * raw_delta
-                        .abs()
-                        .min(brain_output.rotation_velocity.unwrap().radians())
-                    * 0.1;
+                    * (raw_delta.abs() * ROTATION_GAIN)
+                        .min(brain_output.rotation_velocity.unwrap().radians());
                 let paid = self.spend_atp(
                     (wanted * dt.as_secs_f64()).abs_as_noneg()
                         * ROTATION_ATP_PER_RADIAN_PER_SIZE
