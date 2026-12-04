@@ -1479,12 +1479,12 @@ mod calibration {
     fn body_plans<T>(env: &Environment<T>) -> String {
         use crate::shape::BodyShape;
         let mut shapes = [0; BodyShape::COUNT];
-        // slender (< 0.4), long (< 0.8), even (< 1.25), wide (< 2.5), very wide
+        // very slender (< 1/4), slender (< 0.6), even (< 1/0.6), wide (< 4), very wide
         let mut aspects = [0; 5];
         for bug in env.bugs() {
             shapes[bug.body_shape().index()] += 1;
             let a = bug.aspect();
-            aspects[[0.4, 0.8, 1.25, 2.5].iter().filter(|x| a >= **x).count()] += 1;
+            aspects[[0.25, 0.6, 1. / 0.6, 4.].iter().filter(|x| a >= **x).count()] += 1;
         }
         let shapes = BodyShape::ALL
             .iter()
@@ -1492,13 +1492,13 @@ mod calibration {
             .collect::<Vec<_>>()
             .join(" ");
         format!(
-            "{shapes} | slender={} long={} even={} wide={} very_wide={}",
+            "{shapes} | very_slender={} slender={} even={} wide={} very_wide={}",
             aspects[0], aspects[1], aspects[2], aspects[3], aspects[4]
         )
     }
 
     /// Competition of body plans: the default world with 25 founder lineages of every shape
-    /// and proportions (4 times longer than wide to 4 times wider). Prints which survive.
+    /// and proportions (8 times longer than wide to 8 times wider). Prints which survive.
     /// `SEEDS=7,42 MINUTES=60 cargo test --release -p bugs-lib body_plan_competition -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1518,7 +1518,7 @@ mod calibration {
                 env_presets::less_food_further_from_center(StaticTimePoint::default(), [seed; 32]);
             let mut rng = Pcg64::seed_from_u64(seed as u64);
             for (i, shape) in BodyShape::ALL.iter().enumerate() {
-                for (j, aspect_gene) in [-2., -1., 0., 1., 2.].iter().enumerate() {
+                for (j, aspect_gene) in [-3., -1.5, 0., 1.5, 3.].iter().enumerate() {
                     let mut chromosome = founder_chromosome(&founder_locomotion());
                     let genes = &mut chromosome.genes;
                     genes[genome::body::SHAPE].fill(0.);

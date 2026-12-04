@@ -274,6 +274,17 @@ impl BodyShape {
         self as usize
     }
 
+    /// How much of its box (outline area × depth) a body fills: a rounded rectangle is a box, a
+    /// capsule has a round cross-section, pointed bodies taper in depth too.
+    pub const fn fullness(self) -> Float {
+        match self {
+            BodyShape::Capsule | BodyShape::PointyCapsule => std::f64::consts::FRAC_PI_4,
+            BodyShape::RoundedRect => 1.,
+            BodyShape::Hexagon => 0.75,
+            BodyShape::Diamond => 2. / 3.,
+        }
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             BodyShape::Capsule => "capsule",
@@ -367,8 +378,12 @@ impl BodyShape {
 }
 
 /// Physical properties of a body shape with given proportions, for half length 1. They scale
-/// with the half length `L`: area and squared radius of gyration with `L²`, linear drags with
-/// `L`, rotational drag with `L³`.
+/// with the half length `L`: area and squared radius of gyration with `L²`, volume with `L³`,
+/// linear drags with `L`, rotational drag with `L³`.
+///
+/// Bodies are drawn and collide in 2d, but they have a depth: the shorter of their axes (a
+/// square is a cube, a slender body a rod, a wide one a plank lying across). Their volume is the
+/// outline area × depth × [`BodyShape::fullness`].
 ///
 /// Drag comes from the outline. Every piece of the outline facing the motion pushes the medium
 /// away: its drag grows with the square of how directly it faces the motion (a flat front
@@ -376,6 +391,9 @@ impl BodyShape {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BodyGeometry {
     pub area: Float,
+    pub volume: Float,
+    /// Depth (the shorter axis, `2 × min(1, aspect)`).
+    pub depth: Float,
     pub gyration_radius_sqr: Float,
     /// Drag of moving forward (along the heading).
     pub forward_drag: Float,
@@ -424,8 +442,11 @@ impl BodyGeometry {
             rotation += SKIN_FRICTION * mid.len_sqr() * len;
         }
         let area = area2 / 2.;
+        let depth = 2. * aspect.min(1.);
         Self {
             area,
+            volume: area * depth * shape.fullness(),
+            depth,
             gyration_radius_sqr: (moment12 / 12.) / area,
             forward_drag: forward,
             side_drag: side,
