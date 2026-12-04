@@ -75,7 +75,18 @@ pub mod physiology {
     /// regardless of its inertia (so heavier bugs need more torque to turn as fast).
     pub const ROTATION_RESPONSE_TIME: Float = 0.2;
 
-    pub const EAT_RATE_PER_SIZE: NoNeg<Float> = noneg_float(0.3);
+    /// Eating rate (per unit of consumption gene) of one touching food item, per unit of the
+    /// contact's length (the item's diameter, at most the bug's length). A founder touching a
+    /// typical item (diameter 4) eats 0.3 per second, as before.
+    pub const EAT_RATE_PER_CONTACT_LENGTH: Float = 0.075;
+    /// The most a bug can eat (per unit of consumption gene and metabolic size) per second,
+    /// whatever touches it: three typical items for a founder. A wide body touching many items
+    /// in dense food eats faster than a slender one.
+    pub const EAT_CAPACITY_PER_SIZE: NoNeg<Float> = noneg_float(0.9);
+    /// Metabolic rates (bio reactor, eating capacity, growth and embryo investment, drain, basal
+    /// metabolism and upkeep) grow with `size^KLEIBER_EXPONENT` (Kleiber's law): per unit of
+    /// tissue small bugs live faster. Founders (size 1) are unaffected.
+    pub const KLEIBER_EXPONENT: Float = 0.75;
     pub const RECIPE_RATE_PER_SIZE: NoNeg<Float> = noneg_float(0.3);
     pub const GROWTH_RATE_PER_SIZE: NoNeg<Float> = noneg_float(0.5);
     pub const EMBRYO_CHARGE_RATE_PER_SIZE: NoNeg<Float> = noneg_float(0.3);
@@ -429,9 +440,12 @@ pub struct Bug<T> {
     /// Cached, see [`Self::half_length`].
     #[serde(skip)]
     half_length: Float,
-    /// Max amount of each resource to eat during the current step.
+    /// Max amount of each resource to eat during the current step (eating capacity).
     #[serde(skip)]
     eat_budget: ResourceMap,
+    /// Length of the current step.
+    #[serde(skip)]
+    step_seconds: Float,
     /// Amount to drain from a touching bug during the current step.
     #[serde(skip)]
     drain_budget: NoNeg<Float>,
@@ -557,6 +571,7 @@ impl<T> Bug<T> {
             heading: V2::new(rotation.cos(), rotation.sin()),
             half_length: 0.,
             eat_budget: Default::default(),
+            step_seconds: 0.,
             drain_budget: noneg_float(0.),
             target_speed: 0.,
             target_angular_velocity: 0.,
@@ -885,7 +900,12 @@ impl<T> Bug<T> {
 
     /// ATP per second this bug pays to maintain its metabolic machinery.
     pub fn upkeep(&self) -> NoNeg<Float> {
-        self.phenotype.upkeep_per_size * self.size()
+        self.phenotype.upkeep_per_size * self.metabolic_size()
+    }
+
+    /// Size which metabolic rates scale with: `size^KLEIBER_EXPONENT`.
+    pub fn metabolic_size(&self) -> NoNeg<Float> {
+        NoNeg::wrap(self.size().unwrap().powf(KLEIBER_EXPONENT)).unwrap()
     }
 
     pub fn enzyme_level(&self, recipe: usize) -> NoNeg<Float> {
@@ -1028,13 +1048,28 @@ impl<T> Bug<T> {
         )
     }
 
-    /// Consumes from `food` what is left of the eating budget of the current step for its
-    /// resource, limited by capacity. Returns true if food is completely eaten.
+    /// Eats from touching `food` during the current step: as much as the contact allows (see
+    /// [`physiology::EAT_RATE_PER_CONTACT_LENGTH`]), limited by what is left of the eating
+    /// capacity of the step and by the room in the body. Returns true if food is completely
+    /// eaten.
     pub(crate) fn eat(&mut self, food: &mut Food) -> bool {
         let r = food.resource();
         let room = self.capacity().limited_sub(self.body.resources.total());
-        let budget = self.eat_budget[r];
-        let moved = food.take(if budget < room { budget } else { room });
+        let contact = (2. * food.radius().unwrap()).min(2. * self.reach());
+        let by_contact = NoNeg::wrap(
+            self.phenotype.consumption[r.index()].unwrap()
+                * EAT_RATE_PER_CONTACT_LENGTH
+                * contact
+                * self.step_seconds,
+        )
+        .unwrap();
+        let mut wanted = self.eat_budget[r];
+        for limit in [room, by_contact] {
+            if limit < wanted {
+                wanted = limit;
+            }
+        }
+        let moved = food.take(wanted);
         self.eat_budget.take(r, moved);
         self.body.resources.add(r, moved);
         self.intake.add(r, moved);
@@ -1268,7 +1303,9 @@ impl<T> Bug<T> {
             activations,
         } = self.brain.proceed_verbosely(brain_input.clone());
 
-        let size = self.size();
+        // Kleiber: rates grow slower than tissue
+        let size = self.metabolic_size();
+        self.step_seconds = t.unwrap();
 
         /* bio reactor */
         for (i, recipe) in RECIPES.iter().enumerate() {
@@ -1376,7 +1413,7 @@ impl<T> Bug<T> {
             .map(|r| {
                 (
                     r,
-                    self.phenotype.consumption[r.index()] * EAT_RATE_PER_SIZE * size * t,
+                    self.phenotype.consumption[r.index()] * EAT_CAPACITY_PER_SIZE * size * t,
                 )
             })
             .collect();
