@@ -24,13 +24,20 @@ use rand::{distr::uniform::SampleRange, rand_core, Rng, RngCore, SeedableRng};
 use rand_pcg::Pcg64;
 use serde::{Deserialize, Serialize};
 
+/// A food item. It consists of a single resource, so food of the same resource can merge.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Food {
     id: usize,
     position: Point<Float>,
-    resources: ResourceMap,
+    resource: Resource,
+    amount: NoNeg<Float>,
     /// Bug which expelled this food. It never sees or eats it.
     emitter: Option<usize>,
+}
+
+/// Radius of a food item made of `amount` of resources.
+pub fn food_radius(amount: NoNeg<Float>) -> NoNeg<Float> {
+    (amount / noneg_float(PI)).sqrt() * noneg_float(5.)
 }
 
 impl Food {
@@ -42,8 +49,12 @@ impl Food {
         self.position
     }
 
-    pub fn resources(&self) -> &ResourceMap {
-        &self.resources
+    pub fn resource(&self) -> Resource {
+        self.resource
+    }
+
+    pub fn amount(&self) -> NoNeg<Float> {
+        self.amount
     }
 
     pub fn emitter(&self) -> Option<usize> {
@@ -51,11 +62,22 @@ impl Food {
     }
 
     pub fn radius(&self) -> NoNeg<Float> {
-        (self.resources.total() / noneg_float(PI)).sqrt() * noneg_float(5.)
+        food_radius(self.amount)
     }
 
-    pub(crate) fn resources_mut(&mut self) -> &mut ResourceMap {
-        &mut self.resources
+    /// Removes up to `amount`. Returns how much was removed.
+    pub(crate) fn take(&mut self, amount: NoNeg<Float>) -> NoNeg<Float> {
+        let taken = if amount < self.amount {
+            amount
+        } else {
+            self.amount
+        };
+        self.amount = self.amount.limited_sub(taken);
+        taken
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.amount == noneg_float(0.)
     }
 
     pub(crate) fn new(next_id: &mut usize, create_info: FoodCreateInfo) -> Self {
@@ -63,7 +85,8 @@ impl Food {
         Self {
             id: *next_id - 1,
             position: create_info.position,
-            resources: create_info.resources,
+            resource: create_info.resource,
+            amount: create_info.amount,
             emitter: create_info.emitter,
         }
     }
@@ -97,18 +120,59 @@ impl Position for &Food {
 
 pub struct FoodCreateInfo {
     pub position: Point<Float>,
-    pub resources: ResourceMap,
+    pub resource: Resource,
+    pub amount: NoNeg<Float>,
     pub emitter: Option<usize>,
 }
 
 impl FoodCreateInfo {
-    /// Food made of hydrocarbon only, like the one food sources generate.
+    /// Food made of hydrocarbon, like the one food sources generate.
     pub fn hydrocarbon(position: Point<Float>, amount: NoNeg<Float>) -> Self {
         Self {
             position,
-            resources: ResourceMap::single(Resource::Hydrocarbon, amount),
+            resource: Resource::Hydrocarbon,
+            amount,
             emitter: None,
         }
+    }
+
+    /// One food item per resource present in `resources`, placed around `center`: on a circle
+    /// just wide enough for the items not to overlap each other (a single item is placed at
+    /// `center`). The direction of the first item is `phase`.
+    pub fn split(
+        center: Point<Float>,
+        resources: &ResourceMap,
+        emitter: Option<usize>,
+        phase: Angle<Float>,
+    ) -> Vec<Self> {
+        let items: Vec<_> = resources
+            .iter()
+            .filter(|(_, a)| *a > noneg_float(0.))
+            .collect();
+        let n = items.len();
+        // the circle through the item centers is long enough for all diameters side by side
+        let circumference: Float = items
+            .iter()
+            .map(|(_, a)| food_radius(*a).unwrap() * 2.)
+            .sum();
+        let ring = if n > 1 { circumference / (2. * PI) } else { 0. };
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, (resource, amount))| {
+                let angle = phase.radians() + 2. * PI * i as Float / n.max(1) as Float;
+                Self {
+                    position: (
+                        center.x() + ring * angle.cos(),
+                        center.y() + ring * angle.sin(),
+                    )
+                        .into(),
+                    resource,
+                    amount,
+                    emitter,
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn generate<R: RngCore, RR: SampleRange<Float>>(
@@ -626,24 +690,17 @@ impl<T> Environment<T> {
             for request in all_requests.by_ref().take(count) {
                 match request {
                     EnvironmentRequest::Suicide => {
-                        let (position, id, species, remains) = {
+                        let (position, rotation, id, species, remains) = {
                             let b = requester.bug_ref().unwrap();
-                            (b.position(), b.id(), b.species(), b.remains())
+                            (b.position(), b.rotation(), b.id(), b.species(), b.remains())
                         };
                         let chunk_found = self
                             .bugs
                             .retain_by_position(position, |x| x.borrow().id() != id);
                         assert!(chunk_found);
                         self.speciation.register_death(species, &self.now);
-                        if !remains.is_empty() {
-                            self.food.push(
-                                FoodCreateInfo {
-                                    position,
-                                    resources: remains,
-                                    emitter: None,
-                                }
-                                .create(&mut self.next_food_id),
-                            );
+                        for food in FoodCreateInfo::split(position, &remains, None, rotation) {
+                            self.food.push(food.create(&mut self.next_food_id));
                         }
                     }
                     EnvironmentRequest::GiveBirth {
@@ -1122,9 +1179,14 @@ mod tests {
         drop(bug);
         assert_eq!(env.bugs_count(), 0);
         let food: Vec<_> = env.food().collect();
-        assert_eq!(food.len(), 1);
-        assert_eq!(food[0].emitter(), None);
-        assert_eq!(*food[0].resources(), remains);
+        assert_eq!(
+            food.len(),
+            remains.iter().filter(|(_, a)| *a > noneg_float(0.)).count(),
+            "one item per resource"
+        );
+        assert!(food.iter().all(|f| f.emitter().is_none()));
+        let dropped: ResourceMap = food.iter().map(|f| (f.resource(), f.amount())).collect();
+        assert_eq!(dropped, remains);
         assert!(
             remains[Resource::Protein] >= noneg_float(10.),
             "growth is expelled as protein"
@@ -1256,7 +1318,7 @@ mod calibration {
                 }
                 let mut food = ResourceMap::default();
                 for f in env.food() {
-                    food.add_map(f.resources());
+                    food.add(f.resource(), f.amount());
                 }
                 let fmt = |m: &ResourceMap, k: Float| {
                     m.iter()

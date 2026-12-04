@@ -244,8 +244,7 @@ struct Phenotype {
     drain_strength: NoNeg<Float>,
     /// ATP per second per unit of size needed to maintain enzymes, consumption and drain.
     upkeep_per_size: NoNeg<Float>,
-    /// Bit `r.index()` is set for every resource `r` this phenotype can consume
-    /// (see [`ResourceMap::presence_mask`]).
+    /// Bit `r.index()` is set for every resource `r` this phenotype can consume.
     diet_mask: u8,
 }
 
@@ -320,18 +319,6 @@ impl Phenotype {
                     + ability(body::DRAIN) * DRAIN_UPKEEP
             },
         }
-    }
-
-    /// Fraction of `food` this phenotype can consume.
-    fn edibility(&self, food: &ResourceMap) -> NoNeg<Float> {
-        let total = food.total();
-        if total == noneg_float(0.) {
-            return noneg_float(0.);
-        }
-        food.iter()
-            .filter(|(r, _)| self.consumption[r.index()] > noneg_float(0.))
-            .fold(noneg_float(0.), |acc, (_, a)| acc + a)
-            / total
     }
 }
 
@@ -599,8 +586,8 @@ impl<T> Bug<T> {
         self.embryo.as_ref()
     }
 
-    /// Expelled resources (waste, overflow, drained) not yet dropped as a pellet.
-    /// A pellet is dropped once their total reaches [`Self::pellet_size`].
+    /// Expelled resources (waste, overflow, drained) not yet dropped as pellets.
+    /// Once their total reaches [`Self::pellet_size`], each resource is dropped as its own pellet.
     pub fn pending_expelled(&self) -> &ResourceMap {
         &self.expelled
     }
@@ -685,16 +672,10 @@ impl<T> Bug<T> {
         self.size() * EAT_RANGE_PER_SIZE
     }
 
-    /// Fraction of `food` this bug can consume.
-    pub fn edibility(&self, food: &Food) -> NoNeg<Float> {
-        self.phenotype.edibility(food.resources())
-    }
-
     /// Whether this bug can see and eat `food`.
-    /// Hot: called for every food item in vision range of every bug on every step, so it only
-    /// compares bit masks instead of computing [`Self::edibility`].
+    /// Hot: called for every food item in vision range of every bug on every step.
     pub(crate) fn can_eat(&self, food: &Food) -> bool {
-        food.resources().presence_mask() & self.phenotype.diet_mask != 0
+        (1 << food.resource().index()) & self.phenotype.diet_mask != 0
             && food.emitter() != Some(self.id)
     }
 
@@ -775,17 +756,16 @@ impl<T> Bug<T> {
         )
     }
 
-    /// Consumes from `food` up to `max` of each resource, limited by capacity.
-    /// Returns true if food is completely drained.
+    /// Consumes from `food` up to `max` of its resource, limited by capacity.
+    /// Returns true if food is completely eaten.
     pub(crate) fn eat(&mut self, food: &mut Food, max: &ResourceMap) -> bool {
-        let capacity = self.capacity();
-        for (r, amount) in max.iter() {
-            let moved =
-                food.resources_mut()
-                    .transfer(&mut self.body.resources, r, amount, capacity);
-            self.intake.add(r, moved);
-        }
-        food.resources().is_empty()
+        let r = food.resource();
+        let room = self.capacity().limited_sub(self.body.resources.total());
+        let wanted = if max[r] < room { max[r] } else { room };
+        let moved = food.take(wanted);
+        self.body.resources.add(r, moved);
+        self.intake.add(r, moved);
+        food.is_empty()
     }
 
     /// Makes this bug lose up to `amount` (from resources, growth and embryo proportionally).
@@ -973,7 +953,7 @@ impl<T> Bug<T> {
                     dst,
                     direction: self.direction_to_food(food),
                     relative_radius: relative(food.radius(), self.eat_range()),
-                    edibility: self.edibility(food),
+                    appetite: self.phenotype.consumption[food.resource().index()],
                 },
             });
 
@@ -1190,12 +1170,14 @@ impl<T> Bug<T> {
                     log.expelled.add(r, taken);
                 }
             }
+            // every resource is dropped as its own pellet
             if self.expelled.total() >= self.pellet_size() {
-                requests.push(EnvironmentRequest::PlaceFood(FoodCreateInfo {
-                    position: self.position,
-                    resources: self.expelled.take_all(),
-                    emitter: Some(self.id),
-                }));
+                let expelled = self.expelled.take_all();
+                requests.extend(
+                    FoodCreateInfo::split(self.position, &expelled, Some(self.id), self.rotation)
+                        .into_iter()
+                        .map(EnvironmentRequest::PlaceFood),
+                );
             }
         }
 
@@ -1437,15 +1419,14 @@ mod tests {
     }
 
     #[test]
-    fn diet_mask_matches_edibility() {
+    fn diet_mask_matches_consumption() {
         let mut genes = vec![1.; genome::LEN];
         genes[body::consumption(Resource::Sugar)] = -0.5;
         genes[body::consumption(Resource::Ammonia)] = 0.;
         let p = Phenotype::from_genes(&genes);
         for r in Resource::ALL {
-            let food = ResourceMap::single(r, noneg_float(1.));
-            let by_mask = food.presence_mask() & p.diet_mask != 0;
-            assert_eq!(by_mask, p.edibility(&food) > noneg_float(0.), "{r:?}");
+            let by_mask = (1 << r.index()) & p.diet_mask != 0;
+            assert_eq!(by_mask, p.consumption[r.index()] > noneg_float(0.), "{r:?}");
         }
     }
 
