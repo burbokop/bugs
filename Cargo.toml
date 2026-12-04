@@ -44,3 +44,8 @@ rev = "9eec002df1cd109f8f104cd966a763daf9751489" # tag 2026.10.16
 
 [package.metadata.vcpkg.target]
 x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md" }
+
+# Release build with debug info, for profiling (see "Performance optimization" in docs/spec.md).
+[profile.profiling]
+inherits = "release"
+debug = true
