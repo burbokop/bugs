@@ -18,9 +18,16 @@ Legend:
 
 ### Linux/Windows support ☐
 - ci must cover linux and windows msvc
-- ci uses stable channel (except fuzz tests which can not be done otherwise)
+- ci uses stable channel of the specific version set (except fuzz tests which can not be done otherwise)
 - application should have a way to authomatically fetch windows dependencies (like SDL libs)
 - application should be runnable on linux/windows and behave exactly the same.
+
+#### Design details
+- CI (`.github/workflows/ci.yml`): `build` job runs on ubuntu-22.04, ubuntu-24.04 and windows-2025 (msvc) in release and debug on the stable channel pinned by `matrix.channel`. The last step builds the fuzzer (`cargo fuzz build`, `--dev` for debug) on every os and build type; it is the only step on nightly, pinned by `matrix.fuzz_channel`.
+- Windows (msvc) SDL dependencies: `sdl2` gets `use-vcpkg` and `static-link` features only for `cfg(all(windows, target_env = "msvc"))`. SDL2, SDL2_ttf and SDL2_gfx are listed in `[package.metadata.vcpkg]` with a pinned vcpkg commit and the `x64-windows-static-md` triplet. `cargo install cargo-vcpkg && cargo vcpkg build` fetches and builds them into `target/vcpkg`; the resulting executable depends only on system dlls.
+- Known differences between platforms:
+  - text uses the system monospace font, so it looks different per platform.
+  - `sin`/`cos`/`atan2`/`ln` (lib) and `powf` (simple_neural_net activation) come from the platform libm, which may differ in the last bit, so the same seed is not guaranteed to produce the same simulation on linux and windows. Fix: use the `libm` crate.
 
 ### Mac support ☐
 - ci should cover mac os
