@@ -1,0 +1,4 @@
+[env]
+# CMake 4 removed compatibility with `cmake_minimum_required(VERSION < 3.5)`,
+# which shaderc-sys (vulkano-shaders, built from source) still declares.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

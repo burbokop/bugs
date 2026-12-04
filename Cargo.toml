@@ -27,3 +27,20 @@ vulkano-shaders = { version = "0.35.0", features = ["shaderc-build-from-source"]
 
 [build-dependencies]
 slint-build = "1.8.0"
+
+# Windows (MSVC): SDL2, SDL2_ttf and SDL2_gfx are fetched and built by vcpkg
+# and linked statically, so the executable has no SDL dll dependencies.
+#   cargo install cargo-vcpkg
+#   cargo vcpkg build
+#   cargo build
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+sdl2 = { version = "0.37.0", features = ["gfx", "ttf", "use-vcpkg", "static-link"] }
+
+[package.metadata.vcpkg]
+dependencies = ["sdl2", "sdl2-ttf", "sdl2-gfx"]
+git = "https://github.com/microsoft/vcpkg"
+# pinned: update deliberately to take new SDL versions
+rev = "9eec002df1cd109f8f104cd966a763daf9751489" # tag 2026.10.16
+
+[package.metadata.vcpkg.target]
+x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md" }

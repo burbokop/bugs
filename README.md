@@ -6,6 +6,24 @@ Bugs is an evolution sumulator
 
 ![alt text](https://github.com/burbokop/bugs/blob/master/preview.gif?raw=true)
 
+## Dependencies
+
+### Linux
+```bash
+sudo apt install libsdl2-dev libsdl2-ttf-dev libsdl2-gfx-dev
+```
+
+### Windows (MSVC)
+Requires Visual Studio Build Tools (C++ workload), CMake, Python 3 and Ninja on `PATH` (shaderc is built from source;
+an installed Vulkan SDK is used instead if `VULKAN_SDK` is set).
+Use the MSVC toolchain (`rustup default stable-x86_64-pc-windows-msvc`).
+SDL2, SDL2_ttf and SDL2_gfx are fetched and built by [cargo-vcpkg](https://crates.io/crates/cargo-vcpkg)
+(pinned in `Cargo.toml`) and linked statically:
+```bash
+cargo install cargo-vcpkg
+cargo vcpkg build
+```
+
 ## Run
 ```bash
 cargo run --release

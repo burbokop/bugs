@@ -16,16 +16,42 @@ jobs:
       # Set fail-fast to false to ensure that feedback is delivered for all matrix combinations. Consider changing this to true when your workflow is stable.
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
+        os: [ubuntu-22.04, ubuntu-24.04, windows-2025]
         build_type: [release, debug]
         channel: [1.99.1]
+        # cargo-fuzz requires nightly
+        fuzz_channel: [nightly-2026-12-04]
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
-    - name: Install dependencies
+    - name: Set channel
+      shell: bash
+      run: |
+        rustup update ${{matrix.channel}}
+        rustup default ${{matrix.channel}}
+
+    - name: Install dependencies (linux)
+      if: runner.os == 'Linux'
       shell: bash
       run: sudo apt update && sudo apt install libsdl2-dev libsdl2-ttf-dev libsdl2-gfx-dev
+
+    - name: Install cargo-vcpkg (windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      run: cargo install cargo-vcpkg --locked
+
+    - name: Cache vcpkg (windows)
+      if: runner.os == 'Windows'
+      uses: actions/cache@v4
+      with:
+        path: target/vcpkg
+        key: vcpkg-${{ matrix.os }}-${{ hashFiles('Cargo.toml') }}
+
+    - name: Fetch SDL (windows)
+      if: runner.os == 'Windows'
+      shell: bash
+      run: cargo vcpkg --verbose build
 
     - name: Set reusable strings
       id: strings
@@ -37,15 +63,6 @@ jobs:
         else
           echo "cargo-options=--verbose" >> "$GITHUB_OUTPUT"
         fi
-
-    - name: Set channel
-      run: |
-        rustup update
-        rustup default ${{matrix.channel}}
-
-    - name: Install cargo extensions
-      shell: bash
-      run: cargo install cargo-fuzz
 
     - name: Build (lib)
       run: cargo build --package bugs-lib ${{steps.strings.outputs.cargo-options}}
@@ -70,10 +87,20 @@ jobs:
     - name: Run benches (app)
       if: matrix.build_type == 'release'
       run: cargo bench --verbose
-    - name: Build fuzzer (app)
+
+    # cargo-fuzz requires nightly (-Z sanitizer), so this is the only step off the pinned stable channel.
+    # It builds in release by default; --dev builds the debug profile.
+    - name: Build fuzzer
+      shell: bash
       run: |
-        rustup default nightly
-        cargo fuzz build ${{steps.strings.outputs.cargo-options}}
+        rustup toolchain install ${{matrix.fuzz_channel}} --profile minimal
+        cargo +${{matrix.channel}} install cargo-fuzz --locked
+        if [ "${{matrix.build_type}}" = "release" ]
+        then
+          cargo +${{matrix.fuzz_channel}} fuzz build --verbose
+        else
+          cargo +${{matrix.fuzz_channel}} fuzz build --verbose --dev
+        fi
 
   check-format:
     runs-on: ubuntu-22.04
