@@ -307,7 +307,7 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                         *position.y(),
                     );
 
-                    let radius = bug.eat_range().unwrap() * scale;
+                    let radius = bug.bounding_radius() * scale;
 
                     let size = 5. * scale * bug.size().unwrap();
 

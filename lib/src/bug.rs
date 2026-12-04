@@ -31,8 +31,6 @@ pub mod physiology {
         utils::Float,
     };
 
-    /// Eat (and drain) range per unit of size.
-    pub const EAT_RANGE_PER_SIZE: NoNeg<Float> = noneg_float(20.);
     /// Protein in growth storage per unit of size.
     pub const GROWTH_PER_SIZE: NoNeg<Float> = noneg_float(10.);
     /// Resource capacity per unit of growth. Must stay a constant (see `Body::capacity`).
@@ -257,6 +255,7 @@ struct Phenotype {
     upkeep_per_size: NoNeg<Float>,
     /// Bit `r.index()` is set for every resource `r` this phenotype can consume.
     diet_mask: u8,
+    body_shape: BodyShape,
 }
 
 impl Phenotype {
@@ -318,6 +317,7 @@ impl Phenotype {
             enzymes: std::array::from_fn(|i| ability(body::ENZYME.start + i)),
             drain_strength: ability(body::DRAIN),
             // disabled abilities cost nothing
+            body_shape: BodyShape::ALL[argmax(&genes[body::SHAPE])],
             diet_mask: (0..Resource::COUNT).fold(0, |mask, i| {
                 mask | (((ability(body::CONSUMPTION.start + i) > noneg_float(0.)) as u8) << i)
             }),
@@ -391,6 +391,12 @@ pub struct Bug<T> {
     /// Unit vector of `rotation` (cached).
     #[serde(skip)]
     heading: V2,
+    /// Max amount of each resource to eat during the current step.
+    #[serde(skip)]
+    eat_budget: ResourceMap,
+    /// Amount to drain from a touching bug during the current step.
+    #[serde(skip)]
+    drain_budget: NoNeg<Float>,
     /// Terminal speed along the heading the thrust of the current step leads to.
     #[serde(skip)]
     target_speed: Float,
@@ -511,6 +517,8 @@ impl<T> Bug<T> {
             velocity: V2::ZERO,
             angular_velocity: 0.,
             heading: V2::new(rotation.cos(), rotation.sin()),
+            eat_budget: Default::default(),
+            drain_budget: noneg_float(0.),
             target_speed: 0.,
             target_angular_velocity: 0.,
             body,
@@ -602,7 +610,7 @@ impl<T> Bug<T> {
     }
 
     pub fn body_shape(&self) -> BodyShape {
-        BodyShape::Capsule
+        self.phenotype.body_shape
     }
 
     /// Half of the body length: the distance from the position to the front (and the back).
@@ -790,8 +798,9 @@ impl<T> Bug<T> {
         self.phenotype.vision_half_arc
     }
 
-    pub fn eat_range(&self) -> NoNeg<Float> {
-        self.size() * EAT_RANGE_PER_SIZE
+    /// Radius around the position containing the whole body.
+    pub fn bounding_radius(&self) -> Float {
+        self.local_hit_shape().bounding_radius()
     }
 
     /// Whether this bug can see and eat `food`.
@@ -878,16 +887,27 @@ impl<T> Bug<T> {
         )
     }
 
-    /// Consumes from `food` up to `max` of its resource, limited by capacity.
-    /// Returns true if food is completely eaten.
-    pub(crate) fn eat(&mut self, food: &mut Food, max: &ResourceMap) -> bool {
+    /// Consumes from `food` what is left of the eating budget of the current step for its
+    /// resource, limited by capacity. Returns true if food is completely eaten.
+    pub(crate) fn eat(&mut self, food: &mut Food) -> bool {
         let r = food.resource();
         let room = self.capacity().limited_sub(self.body.resources.total());
-        let wanted = if max[r] < room { max[r] } else { room };
-        let moved = food.take(wanted);
+        let budget = self.eat_budget[r];
+        let moved = food.take(if budget < room { budget } else { room });
+        self.eat_budget.take(r, moved);
         self.body.resources.add(r, moved);
         self.intake.add(r, moved);
         food.is_empty()
+    }
+
+    /// Whether this bug wants to eat anything more during the current step.
+    pub(crate) fn is_hungry_for(&self, food: &Food) -> bool {
+        self.eat_budget[food.resource()] > noneg_float(0.) && self.can_eat(food)
+    }
+
+    /// How much this bug drains during the current step from a bug it touches.
+    pub(crate) fn drain_budget(&self) -> NoNeg<Float> {
+        self.drain_budget
     }
 
     /// Makes this bug lose up to `amount` (from resources, growth and embryo proportionally).
@@ -1056,40 +1076,24 @@ impl<T> Bug<T> {
             return;
         }
 
-        struct NearestFoodInfo<'a> {
-            food: &'a Food,
-            brain_input: brain::FoodInfo,
-        }
-
-        struct NearestBugInfo {
-            id: usize,
-            position: Point<Float>,
-            brain_input: brain::BugInfo,
-        }
-
+        // what the bug sees only feeds its brain: eating and draining work by touch
+        let reach = noneg_float(self.half_length());
         let nearest_food = self
             .find_nearest_food_in_vision_arc(env)
-            .map(|(food, dst)| NearestFoodInfo {
-                food,
-                brain_input: brain::FoodInfo {
-                    dst,
-                    direction: self.direction_to_food(food),
-                    relative_radius: relative(food.radius(), self.eat_range()),
-                    appetite: self.phenotype.consumption[food.resource().index()],
-                },
+            .map(|(food, dst)| brain::FoodInfo {
+                dst,
+                direction: self.direction_to_food(food),
+                relative_radius: relative(food.radius(), reach),
+                appetite: self.phenotype.consumption[food.resource().index()],
             });
 
         let nearest_bug =
             self.find_nearest_bug_in_vision_arc(env)
-                .map(|(bug, dst)| NearestBugInfo {
-                    id: bug.id,
-                    position: bug.position,
-                    brain_input: brain::BugInfo {
-                        dst,
-                        direction: self.direction_to_bug(&bug),
-                        color: bug.color().clone(),
-                        relative_radius: relative(bug.eat_range(), self.eat_range()),
-                    },
+                .map(|(bug, dst)| brain::BugInfo {
+                    dst,
+                    direction: self.direction_to_bug(&bug),
+                    color: bug.color().clone(),
+                    relative_radius: relative(noneg_float(bug.half_length()), reach),
                 });
 
         let brain_input = brain::Input {
@@ -1111,8 +1115,8 @@ impl<T> Bug<T> {
             rotation: self.rotation,
             age,
             vision_range: self.phenotype.vision_range,
-            nearest_food: nearest_food.as_ref().map(|x| x.brain_input.clone()),
-            nearest_bug: nearest_bug.as_ref().map(|x| x.brain_input.clone()),
+            nearest_food,
+            nearest_bug,
         };
 
         let VerboseOutput {
@@ -1237,40 +1241,21 @@ impl<T> Bug<T> {
             }
         }
 
-        /* eating */
-        if let Some(nearest_food) = &nearest_food {
-            if nearest_food.brain_input.dst < self.eat_range() + nearest_food.food.radius() {
-                let max: ResourceMap = Resource::ALL
-                    .into_iter()
-                    .map(|r| {
-                        (
-                            r,
-                            self.phenotype.consumption[r.index()] * EAT_RATE_PER_SIZE * size * t,
-                        )
-                    })
-                    .collect();
-                requests.push(EnvironmentRequest::TransferResourcesFromFoodToBug {
-                    food_id: nearest_food.food.id(),
-                    max,
-                });
-            }
-        }
-
-        /* draining */
-        if let Some(nearest_bug) = &nearest_bug {
-            let amount = brain_output.drain_rate
-                * self.phenotype.drain_strength
-                * DRAIN_RATE_PER_SIZE
-                * size
-                * t;
-            if amount > noneg_float(0.) && nearest_bug.brain_input.dst < self.eat_range() {
-                requests.push(EnvironmentRequest::Drain {
-                    target_id: nearest_bug.id,
-                    target_position: nearest_bug.position,
-                    amount,
-                });
-            }
-        }
+        /* eating and draining: what touches the hit box during the physics pass */
+        self.eat_budget = Resource::ALL
+            .into_iter()
+            .map(|r| {
+                (
+                    r,
+                    self.phenotype.consumption[r.index()] * EAT_RATE_PER_SIZE * size * t,
+                )
+            })
+            .collect();
+        self.drain_budget = brain_output.drain_rate
+            * self.phenotype.drain_strength
+            * DRAIN_RATE_PER_SIZE
+            * size
+            * t;
 
         /* waste and overflow */
         {
@@ -1336,6 +1321,21 @@ impl<T> Bug<T> {
             requests.push(EnvironmentRequest::Suicide);
         }
     }
+}
+
+/// Index of the largest value (the first one on ties).
+fn argmax(values: &[Float]) -> usize {
+    values
+        .iter()
+        .enumerate()
+        .fold((0, Float::NEG_INFINITY), |best, (i, v)| {
+            if *v > best.1 {
+                (i, *v)
+            } else {
+                best
+            }
+        })
+        .0
 }
 
 /// Waste threshold (fraction of capacity) of a resource with gene threshold `gene` when the
@@ -1556,6 +1556,15 @@ mod tests {
             let by_mask = (1 << r.index()) & p.diet_mask != 0;
             assert_eq!(by_mask, p.consumption[r.index()] > noneg_float(0.), "{r:?}");
         }
+    }
+
+    #[test]
+    fn largest_shape_gene_picks_the_shape() {
+        let mut genes = vec![0.; genome::LEN];
+        assert_eq!(Phenotype::from_genes(&genes).body_shape, BodyShape::Capsule);
+        genes[body::SHAPE.start + BodyShape::Hexagon.index()] = 0.5;
+        genes[body::SHAPE.start + BodyShape::Diamond.index()] = -2.;
+        assert_eq!(Phenotype::from_genes(&genes).body_shape, BodyShape::Hexagon);
     }
 
     #[test]

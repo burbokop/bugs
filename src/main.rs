@@ -139,7 +139,8 @@ fn gene_region_code(region: GeneRegion) -> i32 {
         GeneRegion::WasteThreshold => 15,
         GeneRegion::Enzyme => 16,
         GeneRegion::Drain => 17,
-        GeneRegion::Unused => 18,
+        GeneRegion::Shape => 18,
+        GeneRegion::Unused => 19,
     }
 }
 
@@ -420,35 +421,32 @@ pub fn main() -> Result<(), PlatformError> {
 
             if event_type == 0 {
                 if button == 0 {
-                    struct BugInfo {
-                        id: usize,
-                        position: Point<Float>,
-                        eat_range: NoNeg<Float>,
-                    }
-
-                    let nearest_bug = state
+                    // the bug whose body is under the pointer (or nothing), with a small tolerance
+                    // for tiny bugs
+                    const TOLERANCE: Float = 3.;
+                    let clicked = state
                         .environment
                         .bugs()
+                        .filter(|bug| {
+                            (point - bug.position()).len() <= bug.bounding_radius() + TOLERANCE
+                                && bugs_lib::shape::point_separation(
+                                    &bug.hit_shape(),
+                                    point.into(),
+                                    bugs_lib::shape::V2::new(1., 0.),
+                                )
+                                .distance(bug.hit_shape().radius, 0.)
+                                    <= TOLERANCE
+                        })
                         .min_by(|a, b| {
                             (point - a.position())
                                 .len()
                                 .partial_cmp(&(point - b.position()).len())
                                 .unwrap()
                         })
-                        .map(|bug| BugInfo {
-                            id: bug.id(),
-                            position: bug.position(),
-                            eat_range: bug.eat_range(),
-                        });
+                        .map(|bug| bug.id());
 
-                    if let Some(nearest_bug) = nearest_bug {
-                        state.selected_bug_id = if (point - nearest_bug.position).len()
-                            < nearest_bug.eat_range.unwrap()
-                        {
-                            Some(nearest_bug.id)
-                        } else {
-                            None
-                        };
+                    if state.environment.bugs_count() > 0 {
+                        state.selected_bug_id = clicked;
                         // Clicking in the world selects a bug (and its species) or nothing.
                         state.species_reference = None;
                         state.last_jump = None;

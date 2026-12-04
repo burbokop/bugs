@@ -24,7 +24,7 @@ pub const POSITION_CORRECTION: Float = 0.8;
 /// never disappears, and touching food would never fall asleep.
 pub const SLOP: Float = 0.01;
 /// Fraction of the approaching speed objects bounce off with.
-pub const RESTITUTION: Float = 0.3;
+pub const RESTITUTION: Float = 0.;
 /// Food of the same resource closer than this fraction of the smaller radius attracts.
 pub const FOOD_ATTRACTION_RANGE: Float = 0.1;
 /// Acceleration of the lighter of two attracting food items.
