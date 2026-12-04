@@ -109,11 +109,11 @@ pub mod input {
     /// Full names for the brain view, in the same order as [`LABELS`].
     pub const NAMES: [&str; super::INPUT_SIZE] = [
         "total fill: all resources / capacity",
-        "distance to nearest edible food / vision range",
+        "gap to nearest edible food: sqrt(gap between collision surfaces / vision range)",
         "direction to nearest edible food (relative to rotation)",
         "radius of nearest edible food relative to eat range",
         "age / max age",
-        "distance to nearest bug / vision range",
+        "gap to nearest bug: sqrt(gap between collision surfaces / vision range)",
         "direction to nearest bug (relative to rotation)",
         "color of nearest bug: alpha",
         "color of nearest bug: red",
@@ -233,6 +233,16 @@ fn relative_radius_to_activation(relative_radius: NoNeg<Float>) -> Float {
     )
 }
 
+/// `sqrt(gap / vision range)` clamped into `0..=1`: 0 when touching, with fine resolution close
+/// to contact.
+fn gap_to_activation(gap: NoNeg<Float>, vision_range: NoNeg<Float>) -> Float {
+    if vision_range == noneg_float(0.) {
+        1.
+    } else {
+        (gap / vision_range).unwrap().min(1.).sqrt()
+    }
+}
+
 /// `part / whole` clamped into `0..=1` (0 if `whole` is 0).
 fn fraction(part: NoNeg<Float>, whole: NoNeg<Float>) -> Float {
     if whole == noneg_float(0.) {
@@ -256,7 +266,8 @@ pub struct Brain {
 
 #[derive(Debug, Clone)]
 pub struct FoodInfo {
-    pub dst: NoNeg<Float>,
+    /// Gap between the collision surfaces of the bug and the food (0 when touching).
+    pub gap: NoNeg<Float>,
     pub direction: Angle<Float>,
     pub relative_radius: NoNeg<Float>,
     /// Consumption gene of the food's resource.
@@ -265,7 +276,8 @@ pub struct FoodInfo {
 
 #[derive(Debug, Clone)]
 pub struct BugInfo {
-    pub dst: NoNeg<Float>,
+    /// Gap between the collision surfaces of the two bugs (0 when touching).
+    pub gap: NoNeg<Float>,
     pub direction: Angle<Float>,
     pub color: Color,
     pub relative_radius: NoNeg<Float>,
@@ -329,7 +341,7 @@ impl From<Input> for [Float; INPUT_SIZE] {
         r[input::FOOD_DISTANCE] = value
             .nearest_food
             .as_ref()
-            .map(|x| (x.dst / value.vision_range).unwrap())
+            .map(|x| gap_to_activation(x.gap, value.vision_range))
             .unwrap_or(1.);
         r[input::FOOD_DIRECTION] = value
             .nearest_food
@@ -350,7 +362,7 @@ impl From<Input> for [Float; INPUT_SIZE] {
         r[input::BUG_DISTANCE] = value
             .nearest_bug
             .as_ref()
-            .map(|p| (p.dst / value.vision_range).unwrap())
+            .map(|p| gap_to_activation(p.gap, value.vision_range))
             .unwrap_or(1.);
         r[input::BUG_DIRECTION] = value
             .nearest_bug

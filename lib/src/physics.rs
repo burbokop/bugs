@@ -16,9 +16,6 @@ pub const BODY_DRAG: Float = 10.66;
 /// Linear drag coefficient of food per unit of its radius. Food of amount 1 glides with a time
 /// constant of ~0.5 seconds, larger food glides longer.
 pub const FOOD_DRAG_PER_RADIUS: Float = 0.7;
-/// Collision radius of food relative to its visual radius. Smaller, so a bug resting against
-/// food still touches it with its hit box (and can eat it).
-pub const FOOD_COLLISION_SCALE: Float = 0.9;
 /// Fraction of an overlap removed in one step by moving the colliding objects apart.
 pub const POSITION_CORRECTION: Float = 0.8;
 /// Overlap allowed without a correction. Without it an overlap shrinks geometrically but

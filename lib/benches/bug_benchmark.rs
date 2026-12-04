@@ -11,7 +11,7 @@ use bugs_lib::{
         benchmark_internals, BugCreateInfo, Environment, FoodCreateInfo, SeededEnvironment,
     },
     math::{noneg_float, Angle},
-    resources::{Resource, ResourceMap},
+    resources::Resource,
     time_point::{StaticTimePoint, TimePoint},
 };
 use chromosome::Chromosome;
