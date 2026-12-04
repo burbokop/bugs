@@ -269,7 +269,12 @@ fn fixed_world_step(c: &mut Criterion) {
         0. ..(PI * 2.),
         400,
     );
-    let environment = Environment::new(StaticTimePoint::default(), food, vec![], bugs);
+    let mut environment = Environment::new(StaticTimePoint::default(), food, vec![], bugs);
+    // let the initial overlaps merge and settle, so steps measure a steady state
+    let mut warm_up: Pcg64 = Seeder::from(&[0xfa]).into_rng();
+    for _ in 0..150 {
+        environment.proceed(Duration::from_millis(1000 / 30), &mut warm_up);
+    }
     let snapshot = serde_json::to_string(&environment).unwrap();
     c.bench_function("fixed world 30 steps (400 bugs)", |b| {
         b.iter_batched_ref(
@@ -289,8 +294,84 @@ fn fixed_world_step(c: &mut Criterion) {
     });
 }
 
+/// A bug in dense food with one giant food item further away: the search must not visit many
+/// more chunks because of the giant (it widens searches by its radius).
+fn find_nearest_food_giant(c: &mut Criterion) {
+    let mut rng: Pcg64 = Seeder::from(&[0xfa]).into_rng();
+    let mut food =
+        FoodCreateInfo::generate_vec(&mut rng, -400. ..400., -400. ..400., 0. ..1., 16384);
+    // radius 135, like the largest blob of a long circle preset run
+    food.push(FoodCreateInfo::hydrocarbon(
+        (300., 300.).into(),
+        noneg_float(PI * 27. * 27.),
+    ));
+    let environment = Environment::new(
+        FakeTime::default(),
+        food,
+        vec![],
+        vec![BugCreateInfo {
+            chromosome: Chromosome::new_random(bugs_lib::genome::LEN, 1. ..1.01, &mut rng),
+            position: (0., 0.).into(),
+            rotation: Angle::from_radians(0.),
+        }],
+    );
+    let bug = environment.bugs().next().unwrap();
+    c.bench_function("find_nearest_food (dense, one giant)", |b| {
+        b.iter(|| black_box(bug.find_nearest_food_in_vision_arc(&environment)))
+    });
+}
+
+/// A bug seeing very far (vision range ~2600) in a sparse world with nothing edible in sight.
+fn find_nearest_food_long_sight(c: &mut Criterion) {
+    let mut rng: Pcg64 = Seeder::from(&[0xf9]).into_rng();
+    let mut chromosome = Chromosome::new_random(bugs_lib::genome::LEN, 1. ..1.01, &mut rng);
+    chromosome.genes[bugs_lib::genome::body::VISION_RANGE] = 26.;
+    let environment = Environment::new(
+        FakeTime::default(),
+        FoodCreateInfo::generate_vec(&mut rng, -20000. ..20000., -20000. ..20000., 0. ..1., 16384)
+            .into_iter()
+            .filter(|f| (f.position - (0., 0.).into()).len() > 3000.)
+            .collect(),
+        vec![],
+        vec![BugCreateInfo {
+            chromosome,
+            position: (0., 0.).into(),
+            rotation: Angle::from_radians(0.),
+        }],
+    );
+    let bug = environment.bugs().next().unwrap();
+    assert!(bug.vision_range().unwrap() > 2500.);
+    c.bench_function("find_nearest_food (sparse, long sight)", |b| {
+        b.iter(|| black_box(bug.find_nearest_food_in_vision_arc(&environment)))
+    });
+}
+
+/// Iterating all bugs of a world where they are spread over many chunks.
+fn iterate_bugs(c: &mut Criterion) {
+    let mut rng: Pcg64 = Seeder::from(&[0xf8]).into_rng();
+    let environment = Environment::new(
+        FakeTime::default(),
+        vec![],
+        vec![],
+        BugCreateInfo::generate_vec(
+            &mut rng,
+            -1. ..1.,
+            -8000. ..8000.,
+            -8000. ..8000.,
+            0. ..(PI * 2.),
+            2000,
+        ),
+    );
+    c.bench_function("iterate bugs (2000 bugs, spread)", |b| {
+        b.iter(|| black_box(environment.bugs().count()))
+    });
+}
+
 criterion_group!(
     benches,
+    find_nearest_food_giant,
+    find_nearest_food_long_sight,
+    iterate_bugs,
     fixed_world_step,
     find_nearest_food,
     find_nearest_food_mixed,

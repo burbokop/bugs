@@ -443,6 +443,9 @@ pub struct Bug<T> {
     /// Cached, see [`Self::half_length`].
     #[serde(skip)]
     half_length: Float,
+    /// Growth the cached dimensions were computed for.
+    #[serde(skip)]
+    dimensions_of_growth: Float,
     /// Max amount of each resource to eat during the current step (eating capacity).
     #[serde(skip)]
     eat_budget: ResourceMap,
@@ -573,6 +576,7 @@ impl<T> Bug<T> {
             angular_velocity: 0.,
             heading: V2::new(rotation.cos(), rotation.sin()),
             half_length: 0.,
+            dimensions_of_growth: Float::NAN,
             eat_budget: Default::default(),
             step_seconds: 0.,
             drain_budget: noneg_float(0.),
@@ -621,6 +625,7 @@ impl<T> Bug<T> {
         self.signature = features.signature;
         self.brain = features.brain;
         self.phenotype = features.phenotype;
+        self.dimensions_of_growth = Float::NAN;
         self.refresh_dimensions();
     }
 
@@ -691,9 +696,12 @@ impl<T> Bug<T> {
     /// Recomputes the cached [`Self::half_length`]. Must be called whenever growth or the
     /// phenotype changes.
     fn refresh_dimensions(&mut self) {
-        self.half_length = (self.body.growth.unwrap() * *VOLUME_PER_GROWTH
-            / self.phenotype.geometry.volume)
-            .cbrt();
+        let growth = self.body.growth.unwrap();
+        if growth == self.dimensions_of_growth {
+            return;
+        }
+        self.dimensions_of_growth = growth;
+        self.half_length = (growth * *VOLUME_PER_GROWTH / self.phenotype.geometry.volume).cbrt();
     }
 
     /// Area of the body's cross-section across the heading (frontal width × depth).
