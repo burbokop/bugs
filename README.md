@@ -33,6 +33,7 @@ cargo run --release
 ```bash
 cargo run --release -- new --env-preset circle --renderer sdl
 ```
+Add `--kleiber` to make metabolic rates grow with size^0.75 (Kleiber's law), so small bugs live faster. The rule is saved with the world.
 
 ### Load environment
 ```bash

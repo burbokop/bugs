@@ -260,6 +260,15 @@ impl FoodCreateInfo {
     }
 }
 
+/// Optional rules of a world, chosen when it is created.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rules {
+    /// Metabolic rates grow with `size^0.75` instead of the size (Kleiber's law, see
+    /// `bug::physiology::KLEIBER_EXPONENT`): per unit of tissue small bugs live faster.
+    #[serde(default)]
+    pub kleiber: bool,
+}
+
 pub struct BugCreateInfo {
     pub chromosome: Chromosome<Float>,
     pub position: Point<Float>,
@@ -517,6 +526,7 @@ pub struct Environment<T> {
     /// Requests of the current step, kept between steps to reuse its allocation.
     #[serde(skip)]
     request_buffer: Vec<EnvironmentRequest>,
+    rules: Rules,
     /// Chunks which may contain awake food.
     #[serde(skip)]
     awake_food_chunks: BTreeSet<RawChunkIndex>,
@@ -541,6 +551,9 @@ impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
             next_food_id: usize,
             next_bug_id: usize,
             iteration: usize,
+            /// Missing in saves made before rules were introduced.
+            #[serde(default)]
+            rules: Rules,
         }
 
         let mut val = TmpEnvironment::<T>::deserialize(deserializer)?;
@@ -570,6 +583,7 @@ impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
             next_bug_id: val.next_bug_id,
             iteration: val.iteration,
             request_buffer: Default::default(),
+            rules: val.rules,
             awake_food_chunks: Default::default(),
         };
         result.refresh_food_index();
@@ -609,6 +623,7 @@ impl<T> Environment<T> {
             next_bug_id: 0,
             iteration: 0,
             request_buffer: Default::default(),
+            rules: Default::default(),
             awake_food_chunks: Default::default(),
         };
         result.refresh_food_index();
@@ -669,6 +684,7 @@ impl<T> Environment<T> {
             next_food_id,
             iteration: 0,
             request_buffer: Default::default(),
+            rules: Default::default(),
             awake_food_chunks: Default::default(),
         };
         result.refresh_food_index();
@@ -695,6 +711,15 @@ impl<T> Environment<T> {
 
     pub fn iteration(&self) -> usize {
         self.iteration
+    }
+
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// Changes the rules (meant for a world just created).
+    pub fn set_rules(&mut self, rules: Rules) {
+        self.rules = rules;
     }
 
     pub fn proceed<R: RngCore>(&mut self, dt: Duration, rng: &mut R)
@@ -1066,6 +1091,12 @@ impl<T> SeededEnvironment<T> {
 
     pub fn collect_unused_chunks(&mut self) {
         self.env.collect_unused_chunks();
+    }
+
+    /// The same world with other rules (meant for a world just created).
+    pub fn with_rules(mut self, rules: Rules) -> Self {
+        self.env.set_rules(rules);
+        self
     }
 }
 
@@ -1502,7 +1533,7 @@ mod calibration {
 
     /// Competition of body plans: the default world with 25 founder lineages of every shape
     /// and proportions (8 times longer than wide to 8 times wider). Prints which survive.
-    /// `SEEDS=7,42 MINUTES=60 cargo test --release -p bugs-lib body_plan_competition -- --ignored --nocapture`
+    /// `SEEDS=7,42 MINUTES=60 [KLEIBER=1] cargo test --release -p bugs-lib body_plan_competition -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn body_plan_competition() {
@@ -1518,7 +1549,8 @@ mod calibration {
             .unwrap();
         for seed in seeds {
             let mut env =
-                env_presets::less_food_further_from_center(StaticTimePoint::default(), [seed; 32]);
+                env_presets::less_food_further_from_center(StaticTimePoint::default(), [seed; 32])
+                    .with_rules(rules_from_env());
             let mut rng = Pcg64::seed_from_u64(seed as u64);
             for (i, shape) in BodyShape::ALL.iter().enumerate() {
                 for (j, aspect_gene) in [-3., -1.5, 0., 1.5, 3.].iter().enumerate() {
@@ -1559,9 +1591,16 @@ mod calibration {
         }
     }
 
+    /// Rules of calibration runs: `KLEIBER=1` enables Kleiber's law.
+    fn rules_from_env() -> Rules {
+        Rules {
+            kleiber: std::env::var("KLEIBER").is_ok_and(|v| v == "1"),
+        }
+    }
+
     /// Helps tuning physiology constants and founder genes: prints population and metabolism
     /// statistics once per simulated minute.
-    /// `SEEDS=7,42 MINUTES=20 cargo test --release -p bugs-lib print_population -- --ignored --nocapture`
+    /// `SEEDS=7,42 MINUTES=20 [KLEIBER=1] cargo test --release -p bugs-lib print_population -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn print_population() {
@@ -1577,7 +1616,8 @@ mod calibration {
             .unwrap();
         for seed in seeds {
             let mut env =
-                env_presets::less_food_further_from_center(StaticTimePoint::default(), [seed; 32]);
+                env_presets::less_food_further_from_center(StaticTimePoint::default(), [seed; 32])
+                    .with_rules(rules_from_env());
             env.add_bug((10., 10.).into());
             env.add_bug((-10., 10.).into());
             for minute in 1..=minutes {
