@@ -195,6 +195,22 @@ impl RoundedPolygon {
         self.vertices().iter().map(|v| v.len()).fold(0., Float::max) + self.radius
     }
 
+    /// Squared radius of gyration around the origin: the polar second moment of the area divided
+    /// by the area (computed from the outline with `arc_segments` segments per corner). The
+    /// moment of inertia of a uniform body of this shape is its mass times this.
+    pub fn gyration_radius_sqr(&self, arc_segments: usize) -> Float {
+        let outline = self.outline(arc_segments);
+        let (mut area, mut moment) = (0., 0.);
+        for i in 0..outline.len() {
+            let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+            let cross = a.cross(b);
+            area += cross;
+            moment += cross * (a.dot(a) + a.dot(b) + b.dot(b));
+        }
+        // area is half of the sum, the polar moment a twelfth of it
+        (moment / 12.) / (area / 2.)
+    }
+
     /// Points of the outline, counter clockwise, with `arc_segments` segments per rounded corner.
     pub fn outline(&self, arc_segments: usize) -> Vec<V2> {
         let vs = self.vertices();
@@ -266,6 +282,12 @@ impl BodyShape {
             BodyShape::Hexagon => "hexagon",
             BodyShape::Diamond => "diamond",
         }
+    }
+
+    /// Squared radius of gyration of this shape with half length 1 (and the half width bugs have,
+    /// `half_width_ratio` of the half length). Scales with the square of the half length.
+    pub fn unit_gyration_radius_sqr(self, half_width_ratio: Float) -> Float {
+        self.polygon(1., half_width_ratio).gyration_radius_sqr(16)
     }
 
     /// Outline of a body which spans `-half_length..half_length` along x and
@@ -704,6 +726,28 @@ mod tests {
             assert_abs_diff_eq!(max_x, 3., epsilon = 1e-3);
             assert_abs_diff_eq!(max_y, 1., epsilon = 1e-3);
         }
+    }
+
+    #[test]
+    fn gyration_radius_of_simple_shapes() {
+        // a circle of radius r: r² / 2
+        let circle = RoundedPolygon::circle(V2::ZERO, 2.);
+        assert_abs_diff_eq!(circle.gyration_radius_sqr(64), 2., epsilon = 1e-2);
+        // a 2a x 2b rectangle: (a² + b²) / 3
+        assert_abs_diff_eq!(
+            rect(3., 1., V2::ZERO).gyration_radius_sqr(1),
+            10. / 3.,
+            epsilon = 1e-9
+        );
+        // longer shapes are harder to rotate
+        for shape in BodyShape::ALL {
+            let r = shape.unit_gyration_radius_sqr(0.5);
+            assert!(r > 0.05 && r < 0.5, "{shape:?} {r}");
+        }
+        assert!(
+            BodyShape::RoundedRect.unit_gyration_radius_sqr(0.5)
+                > BodyShape::Diamond.unit_gyration_radius_sqr(0.5)
+        );
     }
 
     #[test]

@@ -56,7 +56,13 @@ pub mod physiology {
     /// output). With a slower turn, bugs moving forward circle around food beside them.
     pub const ROTATION_GAIN: Float = 2.;
     pub const MOTION_ATP_PER_DISTANCE_PER_SIZE: NoNeg<Float> = noneg_float(0.0005);
-    pub const ROTATION_ATP_PER_RADIAN_PER_SIZE: NoNeg<Float> = noneg_float(0.0005);
+    /// ATP per unit of work done by the turning torque (|torque × angle|). A capsule of size 1
+    /// turning steadily at 1 rad/s pays ~0.0005 ATP per radian. Bigger, heavier and longer bugs
+    /// pay more: the drag torque grows with size³, the inertia with mass × length².
+    pub const ROTATION_ATP_PER_WORK: Float = 1e-7;
+    /// A bug applies the torque which reaches the wanted angular velocity within about this time,
+    /// regardless of its inertia (so heavier bugs need more torque to turn as fast).
+    pub const ROTATION_RESPONSE_TIME: Float = 0.2;
 
     pub const EAT_RATE_PER_SIZE: NoNeg<Float> = noneg_float(0.3);
     pub const RECIPE_RATE_PER_SIZE: NoNeg<Float> = noneg_float(0.3);
@@ -649,25 +655,75 @@ impl<T> Bug<T> {
         COLLISION_MARGIN_PER_HALF_WIDTH * self.half_width()
     }
 
-    /// Drag rate (drag coefficient / mass, see [`physics`]).
-    fn drag_rate(&self) -> Float {
-        physics::BUG_DRAG_PER_SIZE * self.size().unwrap() / self.mass()
-    }
-
     /// Unit vector of the heading.
     pub fn heading(&self) -> V2 {
         self.heading
     }
 
-    /// Moves the bug for `dt` seconds under its thrust, torque and drag.
+    /// Squared radius of gyration of the body: inertia per unit of mass.
+    fn gyration_radius_sqr(&self) -> Float {
+        static UNIT: std::sync::LazyLock<[Float; BodyShape::COUNT]> =
+            std::sync::LazyLock::new(|| {
+                BodyShape::ALL.map(|s| {
+                    s.unit_gyration_radius_sqr(BODY_HALF_WIDTH_PER_SIZE / BODY_HALF_LENGTH_PER_SIZE)
+                })
+            });
+        let l = self.half_length();
+        UNIT[self.body_shape().index()] * l * l
+    }
+
+    /// Moment of inertia: mass times the squared radius of gyration of the body shape.
+    pub fn moment_of_inertia(&self) -> Float {
+        self.mass() * self.gyration_radius_sqr()
+    }
+
+    /// Moves the bug for `dt` seconds under its thrust, torque and drag. The torque is the one
+    /// reaching the wanted angular velocity within [`physiology::ROTATION_RESPONSE_TIME`] and
+    /// keeping it against drag; its work is paid with ATP (less ATP, less torque).
     pub(crate) fn integrate(&mut self, dt: Float) {
-        let relaxation = physics::Relaxation::new(self.drag_rate(), dt);
+        let (mass, size) = (self.mass(), self.size().unwrap());
+        let relaxation = physics::Relaxation::new(physics::BUG_DRAG_PER_SIZE * size / mass, dt);
         let (velocity, displacement) =
             relaxation.apply(self.velocity, self.heading * self.target_speed);
         self.velocity = velocity;
         self.position = (V2::from(self.position) + displacement).into();
-        let (angular_velocity, turn) =
-            relaxation.apply_scalar(self.angular_velocity, self.target_angular_velocity);
+
+        // inertia and drag spread over the body the same way (its radius of gyration)
+        let gyration = self.gyration_radius_sqr();
+        let (inertia, drag) = (
+            mass * gyration,
+            physics::BUG_DRAG_PER_SIZE * size * gyration,
+        );
+        if drag <= 0. {
+            return;
+        }
+        // with a constant torque the angular velocity relaxes towards `torque / drag`
+        let rotation = physics::Relaxation::new(drag / inertia, dt);
+        let (w0, wanted) = (self.angular_velocity, self.target_angular_velocity);
+        let k = drag / inertia;
+        let mut wanted_torque = drag * wanted + inertia * (wanted - w0) / ROTATION_RESPONSE_TIME;
+        // within one step the angular velocity may reach the wanted one, but not pass it (long
+        // steps would oscillate otherwise)
+        let reach = 1. - (-k * dt).exp();
+        if reach > 0. {
+            let limit = drag * (w0 + (wanted - w0) / reach);
+            if (wanted >= w0 && wanted_torque > limit) || (wanted < w0 && wanted_torque < limit) {
+                wanted_torque = limit;
+            }
+        }
+        let torque = if wanted_torque != 0. {
+            let (_, turn) = rotation.apply_scalar(w0, wanted_torque / drag);
+            let cost = ROTATION_ATP_PER_WORK * (wanted_torque * turn).abs();
+            let mut log = ReactorLog::default();
+            let paid = self.spend_atp(NoNeg::wrap(cost).unwrap(), &mut log);
+            // logs of the step are per second already
+            self.last_reactor_log.atp_spent += log.atp_spent / dt;
+            self.last_reactor_log.heat += log.heat / dt;
+            wanted_torque * paid
+        } else {
+            0.
+        };
+        let (angular_velocity, turn) = rotation.apply_scalar(w0, torque / drag);
         self.angular_velocity = angular_velocity;
         if turn != 0. {
             self.rotation += DeltaAngle::from_radians(turn);
@@ -1172,17 +1228,11 @@ impl<T> Bug<T> {
                 .signed_distance(self.rotation)
                 .radians();
 
+            // the torque (and its ATP) is computed in `integrate`
             self.target_angular_velocity = if raw_delta.abs() > 0.001 {
-                let wanted = sign(raw_delta)
+                sign(raw_delta)
                     * (raw_delta.abs() * ROTATION_GAIN)
-                        .min(brain_output.rotation_velocity.unwrap().radians());
-                let paid = self.spend_atp(
-                    (wanted * dt.as_secs_f64()).abs_as_noneg()
-                        * ROTATION_ATP_PER_RADIAN_PER_SIZE
-                        * size,
-                    &mut log,
-                );
-                wanted * paid
+                        .min(brain_output.rotation_velocity.unwrap().radians())
             } else {
                 0.
             };
@@ -1564,6 +1614,82 @@ mod tests {
         for r in Resource::ALL {
             let by_mask = (1 << r.index()) & p.diet_mask != 0;
             assert_eq!(by_mask, p.consumption[r.index()] > noneg_float(0.), "{r:?}");
+        }
+    }
+
+    /// A bug of max growth `size_gene * 10` and `fill` of its capacity (sugar), wanting to turn
+    /// at `wanted` rad/s, plenty of ATP. Returns ATP spent and the angular velocities per step.
+    fn turn(
+        size_gene: Float,
+        fill: Float,
+        shape: BodyShape,
+        wanted: Float,
+        dt: Float,
+        steps: usize,
+    ) -> (Float, Vec<Float>) {
+        let mut genes = vec![0.; genome::LEN];
+        genes[body::SIZE] = size_gene;
+        genes[body::SHAPE.start + shape.index()] = 1.;
+        let growth = noneg_float(size_gene * 10.);
+        let capacity = capacity_of_growth(growth);
+        let mut bug = Bug::give_birth(
+            &mut 0,
+            SpeciesTags::default(),
+            Chromosome { genes },
+            (0., 0.).into(),
+            Angle::from_radians(0.),
+            Body {
+                growth,
+                resources: [
+                    (Resource::Atp, capacity * noneg_float(0.01)),
+                    (Resource::Sugar, capacity * noneg_float(fill)),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            (),
+        );
+        let atp = bug.resources()[Resource::Atp];
+        let mut velocities = vec![];
+        for _ in 0..steps {
+            bug.target_angular_velocity = wanted;
+            bug.integrate(dt);
+            velocities.push(bug.angular_velocity());
+        }
+        (
+            atp.unwrap() - bug.resources()[Resource::Atp].unwrap(),
+            velocities,
+        )
+    }
+
+    #[test]
+    fn turning_costs_grow_with_size_mass_and_length() {
+        let cost = |size, fill, shape| turn(size, fill, shape, 1., 1. / 30., 30).0;
+        let small = cost(0.5, 0., BodyShape::Capsule);
+        let big = cost(1., 0., BodyShape::Capsule);
+        // drag torque grows with size³ and inertia with mass × length², mass with size
+        assert!(big > small * 6., "{small} {big}");
+        assert!(
+            cost(1., 0.8, BodyShape::Capsule) > big,
+            "a full bug is heavier"
+        );
+        assert!(
+            cost(1., 0., BodyShape::RoundedRect) > cost(1., 0., BodyShape::Diamond),
+            "a rectangle has more inertia than a diamond"
+        );
+        // everybody reaches the wanted angular velocity
+        for (size, fill) in [(0.5, 0.), (1., 0.8)] {
+            let (_, w) = turn(size, fill, BodyShape::Capsule, 1., 1. / 30., 60);
+            assert!((w.last().unwrap() - 1.).abs() < 0.01, "{w:?}");
+        }
+    }
+
+    #[test]
+    fn turning_does_not_overshoot_with_long_steps() {
+        for dt in [1. / 30., 0.5, 2.] {
+            let (_, w) = turn(1., 0.8, BodyShape::Hexagon, 2., dt, 20);
+            assert!(w.windows(2).all(|p| p[1] >= p[0] - 1e-9), "{dt}: {w:?}");
+            assert!(w.iter().all(|x| *x <= 2. + 1e-9), "{dt}: {w:?}");
         }
     }
 

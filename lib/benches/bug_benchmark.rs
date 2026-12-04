@@ -256,8 +256,42 @@ fn environment_step(c: &mut Criterion) {
     });
 }
 
+/// Steps of a fixed world (no evolution before the measurement), so versions with different
+/// dynamics are compared on the same bugs and food.
+fn fixed_world_step(c: &mut Criterion) {
+    let mut rng: Pcg64 = Seeder::from(&[0xfc]).into_rng();
+    let food = FoodCreateInfo::generate_vec(&mut rng, -400. ..400., -400. ..400., 0. ..1., 16384);
+    let bugs = BugCreateInfo::generate_vec(
+        &mut rng,
+        -1. ..1.,
+        -400. ..400.,
+        -400. ..400.,
+        0. ..(PI * 2.),
+        400,
+    );
+    let environment = Environment::new(StaticTimePoint::default(), food, vec![], bugs);
+    let snapshot = serde_json::to_string(&environment).unwrap();
+    c.bench_function("fixed world 30 steps (400 bugs)", |b| {
+        b.iter_batched_ref(
+            || {
+                (
+                    serde_json::from_str::<Environment<StaticTimePoint>>(&snapshot).unwrap(),
+                    Seeder::from(&[0xfb]).into_rng::<Pcg64>(),
+                )
+            },
+            |(env, rng)| {
+                for _ in 0..30 {
+                    env.proceed(Duration::from_millis(1000 / 30), rng);
+                }
+            },
+            BatchSize::LargeInput,
+        )
+    });
+}
+
 criterion_group!(
     benches,
+    fixed_world_step,
     find_nearest_food,
     find_nearest_food_mixed,
     find_nearest_bug,
