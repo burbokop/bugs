@@ -3,7 +3,7 @@ use crate::{
     render::{
         diet, diet_parts, resource_rgb,
         sdl::{
-            bug_shape::{draw_bug, BodyFill, DecorationState},
+            bug_shape::{draw_bug, draw_selection_outline, BodyFill, DecorationState},
             clip_segment_to_canvas, draw_bug_chunks, draw_bug_chunks_simplified,
             draw_circle_outline, draw_crc_chunks_simplified, draw_diet_chunks_simplified,
             draw_filled_circle, draw_food_chunks, draw_food_chunks_simplified, rect_to_sdl2_rect,
@@ -368,14 +368,13 @@ impl<T> EnvironmentRenderModel<T> for SdlEnvironmentRenderModel {
                                 }
                             }
 
-                            canvas
-                                .circle(
-                                    *position.x() as i16,
-                                    *position.y() as i16,
-                                    radius as i16,
-                                    Color::RGB(255, 183, 195),
-                                )
-                                .unwrap();
+                            draw_selection_outline(
+                                &mut canvas,
+                                &bug,
+                                &transformation,
+                                scale,
+                                Color::RGB(255, 183, 195),
+                            );
 
                             let arc = Range {
                                 start: bug.rotation() - bug.vision_half_arc().unwrap(),
