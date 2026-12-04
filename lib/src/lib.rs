@@ -10,6 +10,7 @@ pub mod environment;
 pub mod food_source;
 pub mod genome;
 pub mod math;
+pub mod physics;
 pub mod range;
 pub mod resources;
 pub mod shape;
