@@ -1,0 +1,72 @@
+//! Simple kinematics shared by bugs and food: mass, drag, thrust.
+//!
+//! Every object has a linear drag force `-c * v` with `c` proportional to its size. Bugs also
+//! push themselves with a thrust force `c * v_target`, so their terminal velocity is `v_target`.
+//! With `k = c / m` the velocity relaxes exponentially towards the terminal one:
+//! `v(t) = v_target + (v0 - v_target) * exp(-k t)`. This is integrated exactly, so it stays
+//! stable for any step length (fast simulation speeds use long steps).
+
+use crate::{shape::V2, utils::Float};
+
+/// Linear drag coefficient of a bug per unit of its size. A bug's mass per unit of size is
+/// between ~10 (empty) and ~110 (full), so its velocity relaxes with a time constant of
+/// ~0.1..0.9 seconds regardless of its size.
+pub const BUG_DRAG_PER_SIZE: Float = 120.;
+/// Linear drag coefficient of food per unit of its radius. Food of amount 1 glides with a time
+/// constant of ~0.5 seconds, larger food glides longer.
+pub const FOOD_DRAG_PER_RADIUS: Float = 0.7;
+/// Objects lighter than this are treated as if they had this mass.
+pub const MIN_MASS: Float = 1e-3;
+/// Food slower than this stops (falls asleep): it no longer moves and is not checked for
+/// collisions with other sleeping food.
+pub const SLEEP_SPEED: Float = 0.05;
+
+/// Advances a velocity relaxing towards `target` at rate `k` (drag coefficient / mass) for `dt`
+/// seconds. Returns the new velocity and the displacement during the step.
+#[inline]
+pub fn relax(v: V2, target: V2, k: Float, dt: Float) -> (V2, V2) {
+    let decay = (-k * dt).exp();
+    let excess = v - target;
+    // integral of `excess * exp(-k t)` over the step
+    let glide = if k * dt > 1e-9 { (1. - decay) / k } else { dt };
+    (target + excess * decay, target * dt + excess * glide)
+}
+
+/// Scalar version of [`relax`] (used for rotation).
+#[inline]
+pub fn relax_scalar(v: Float, target: Float, k: Float, dt: Float) -> (Float, Float) {
+    let (v, d) = relax(V2::new(v, 0.), V2::new(target, 0.), k, dt);
+    (v.x, d.x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use approx::assert_abs_diff_eq;
+
+    #[test]
+    fn relax_reaches_target_and_is_exact() {
+        // free gliding: v0 / k is the total distance
+        let (mut v, mut x) = (V2::new(2., 0.), V2::ZERO);
+        for _ in 0..1000 {
+            let (nv, d) = relax(v, V2::ZERO, 4., 0.01);
+            v = nv;
+            x += d;
+        }
+        assert_abs_diff_eq!(x.x, 0.5, epsilon = 1e-6);
+        // one long step equals many short ones
+        let (v1, d1) = relax(V2::new(2., 1.), V2::new(-1., 0.), 3., 1.);
+        let (mut v2, mut d2) = (V2::new(2., 1.), V2::ZERO);
+        for _ in 0..100 {
+            let (nv, d) = relax(v2, V2::new(-1., 0.), 3., 0.01);
+            v2 = nv;
+            d2 += d;
+        }
+        assert_abs_diff_eq!(v1.x, v2.x, epsilon = 1e-12);
+        assert_abs_diff_eq!(d1.x, d2.x, epsilon = 1e-12);
+        assert_abs_diff_eq!(d1.y, d2.y, epsilon = 1e-12);
+        // a huge rate is stable: the target is reached immediately
+        let (v, _) = relax(V2::new(100., 0.), V2::new(1., 0.), 1e6, 0.1);
+        assert_abs_diff_eq!(v.x, 1.);
+    }
+}

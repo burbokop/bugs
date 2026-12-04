@@ -680,8 +680,6 @@ impl<T> Environment<T> {
             requesters.push((Requester::Bug(b.clone()), buffer.len()));
         }
 
-        self.bugs.shuffle();
-
         let mut all_requests = buffer.drain(..);
         let mut start = 0;
         for (requester, end) in requesters {
@@ -772,12 +770,22 @@ impl<T> Environment<T> {
         drop(all_requests);
         self.request_buffer = buffer;
 
+        self.proceed_physics(dt.as_secs_f64());
+
         if self.speciation.recluster_due(&self.now) {
             let mut members: Vec<_> = self.bugs.iter().map(|b| b.borrow_mut()).collect();
             self.speciation.recluster(&mut members, &self.now);
         }
 
         self.iteration += 1;
+    }
+
+    /// Moves every object for `dt` seconds.
+    fn proceed_physics(&mut self, dt: Float) {
+        for bug in self.bugs.iter() {
+            bug.borrow_mut().integrate(dt);
+        }
+        self.bugs.shuffle();
     }
 
     pub fn find_bug_by_id<'a>(&'a self, id: usize) -> Option<Ref<'a, Bug<T>>> {

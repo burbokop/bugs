@@ -10,12 +10,14 @@ use serde::{Deserialize, Serialize};
 use crate::chunk::Position;
 use crate::color::Color;
 use crate::genome::{self, body};
+use crate::physics;
 use crate::resources::{Resource, ResourceMap, RECIPES, RECIPE_COUNT, RECIPE_HEAT_PER_UNIT};
+use crate::shape::V2;
 use crate::species::{Member, Signature, SpeciesTags, Traits};
 use crate::{
     brain::{self, Brain, VerboseOutput},
     environment::{Environment, EnvironmentRequest, Food, FoodCreateInfo},
-    math::{noneg_float, sign, AbsAsNoNeg as _, Angle, Complex, DeltaAngle, NoNeg},
+    math::{noneg_float, sign, AbsAsNoNeg as _, Angle, DeltaAngle, NoNeg},
     time_point::TimePoint,
     utils::Float,
 };
@@ -374,6 +376,15 @@ pub struct Bug<T> {
     last_reactor_log: ReactorLog,
     position: Point<Float>,
     rotation: Angle<Float>,
+    velocity: V2,
+    /// Radians per second.
+    angular_velocity: Float,
+    /// Terminal speed along the heading the thrust of the current step leads to.
+    #[serde(skip)]
+    target_speed: Float,
+    /// Angular velocity the torque of the current step leads to.
+    #[serde(skip)]
+    target_angular_velocity: Float,
     body: Body,
     /// Largest growth this bug ever had.
     peak_growth: NoNeg<Float>,
@@ -421,6 +432,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Bug<T> {
             chromosome: Chromosome<Float>,
             position: Point<Float>,
             rotation: Angle<Float>,
+            #[serde(default)]
+            velocity: V2,
+            #[serde(default)]
+            angular_velocity: Float,
             body: Body,
             /// Missing in saves made before it was introduced: the current growth is used.
             #[serde(default)]
@@ -449,6 +464,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Bug<T> {
         );
         bug.embryo = val.embryo;
         bug.expelled = val.expelled;
+        bug.velocity = val.velocity;
+        bug.angular_velocity = val.angular_velocity;
         if let Some(peak) = val.peak_growth {
             bug.peak_growth = peak;
         }
@@ -479,6 +496,10 @@ impl<T> Bug<T> {
             last_reactor_log: Default::default(),
             position,
             rotation,
+            velocity: V2::ZERO,
+            angular_velocity: 0.,
+            target_speed: 0.,
+            target_angular_velocity: 0.,
             body,
             embryo: None,
             expelled: Default::default(),
@@ -544,6 +565,56 @@ impl<T> Bug<T> {
 
     pub fn position(&self) -> Point<Float> {
         self.position
+    }
+
+    pub fn velocity(&self) -> V2 {
+        self.velocity
+    }
+
+    /// Radians per second.
+    pub fn angular_velocity(&self) -> Float {
+        self.angular_velocity
+    }
+
+    /// Everything the bug consists of: body, embryo and expelled resources not dropped yet.
+    pub fn mass(&self) -> Float {
+        let embryo = self
+            .embryo
+            .as_ref()
+            .map(|e| e.body.total())
+            .unwrap_or(noneg_float(0.));
+        (self.body.total() + embryo + self.expelled.total())
+            .unwrap()
+            .max(physics::MIN_MASS)
+    }
+
+    /// Drag rate (drag coefficient / mass, see [`physics`]).
+    fn drag_rate(&self) -> Float {
+        physics::BUG_DRAG_PER_SIZE * self.size().unwrap() / self.mass()
+    }
+
+    /// Moves the bug for `dt` seconds under its thrust, torque and drag.
+    pub(crate) fn integrate(&mut self, dt: Float) {
+        let k = self.drag_rate();
+        let heading = V2::new(self.rotation.cos(), self.rotation.sin());
+        let (velocity, displacement) =
+            physics::relax(self.velocity, heading * self.target_speed, k, dt);
+        self.velocity = velocity;
+        self.position = (V2::from(self.position) + displacement).into();
+        let (angular_velocity, turn) =
+            physics::relax_scalar(self.angular_velocity, self.target_angular_velocity, k, dt);
+        self.angular_velocity = angular_velocity;
+        self.rotation += DeltaAngle::from_radians(turn);
+    }
+
+    /// Changes the velocity by `dv`.
+    pub(crate) fn push(&mut self, dv: V2) {
+        self.velocity += dv;
+    }
+
+    /// Moves the bug by `offset` without changing its velocity.
+    pub(crate) fn shift(&mut self, offset: V2) {
+        self.position = (V2::from(self.position) + offset).into();
     }
 
     pub fn size(&self) -> NoNeg<Float> {
@@ -1029,37 +1100,40 @@ impl<T> Bug<T> {
             log.heat += burn.unwrap();
         }
 
-        /* rotation */
+        /* rotation: a torque towards the wanted angular velocity (see `physics`) */
         {
             let raw_delta = (self.rotation + brain_output.relative_desired_rotation)
                 .signed_distance(self.rotation)
                 .radians();
 
-            if raw_delta.abs() > 0.001 {
+            self.target_angular_velocity = if raw_delta.abs() > 0.001 {
                 let wanted = sign(raw_delta)
                     * raw_delta
                         .abs()
                         .min(brain_output.rotation_velocity.unwrap().radians())
-                    * 0.1
-                    * dt.as_secs_f64();
+                    * 0.1;
                 let paid = self.spend_atp(
-                    wanted.abs_as_noneg() * ROTATION_ATP_PER_RADIAN_PER_SIZE * size,
+                    (wanted * dt.as_secs_f64()).abs_as_noneg()
+                        * ROTATION_ATP_PER_RADIAN_PER_SIZE
+                        * size,
                     &mut log,
                 );
-                self.rotation += DeltaAngle::from_radians(wanted * paid);
-            }
+                wanted * paid
+            } else {
+                0.
+            };
         }
 
-        /* motion */
+        /* motion: a thrust force along the heading. Its terminal velocity is the wanted one */
         {
-            let wanted = brain_output.velocity * dt.as_secs_f64();
+            let wanted = brain_output.velocity;
             let paid = self.spend_atp(
-                wanted.abs_as_noneg() * MOTION_ATP_PER_DISTANCE_PER_SIZE * size,
+                (wanted * dt.as_secs_f64()).abs_as_noneg()
+                    * MOTION_ATP_PER_DISTANCE_PER_SIZE
+                    * size,
                 &mut log,
             );
-            let new_pos = Complex::from_cartesian(*self.position.x(), *self.position.y())
-                + Complex::from_polar(wanted * paid, self.rotation);
-            self.position = (*new_pos.real(), *new_pos.imag()).into();
+            self.target_speed = wanted * paid;
         }
 
         /* growth investment */
