@@ -168,6 +168,7 @@ impl Position for &Food {
     }
 }
 
+#[derive(Clone)]
 pub struct FoodCreateInfo {
     pub position: Point<Float>,
     pub resource: Resource,
