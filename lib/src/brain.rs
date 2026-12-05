@@ -8,12 +8,11 @@ use crate::{
 };
 use simple_neural_net::{Arr, Layer as _, Perceptron, PerceptronLayer};
 
-// Must match `INPUT_SIZE`, `HIDDEN_SIZE` and `OUTPUT_SIZE` (the macro needs literals).
-simple_neural_net::compose_layers!(Net, 29, 16, 16);
-
 pub const INPUT_SIZE: usize = 29;
 pub const HIDDEN_SIZE: usize = 16;
 pub const OUTPUT_SIZE: usize = 16;
+
+simple_neural_net::compose_layers!(Net, INPUT_SIZE, HIDDEN_SIZE, OUTPUT_SIZE);
 
 /// Number of genes encoding a brain. Layout (relative to the start of the brain region):
 /// first layer weights (neuron-major), second layer weights (neuron-major),
@@ -471,6 +470,36 @@ impl Brain {
 mod tests {
     use super::*;
     use crate::resources::{Resource, RECIPES};
+
+    /// The net computes the same as the gene layout read directly.
+    #[test]
+    fn forward_pass_matches_genes() {
+        let genes: Vec<Float> = (0..GENES_LEN)
+            .map(|k| ((k * 7919 % 1000) as Float / 500. - 1.) * 0.5)
+            .collect();
+        let input: [Float; INPUT_SIZE] =
+            std::array::from_fn(|i| ((i * 37 % 29) as Float / 14. - 1.).clamp(-1., 1.));
+        let hidden: Vec<Float> = (0..HIDDEN_SIZE)
+            .map(|n| {
+                let sum: Float = (0..INPUT_SIZE)
+                    .map(|i| input[i] * genes[l0_weight_gene(n, i)])
+                    .sum();
+                fast_fake_sigmoid(sum - genes[l0_bias_gene(n)])
+            })
+            .collect();
+        let expected: Vec<Float> = (0..OUTPUT_SIZE)
+            .map(|o| {
+                let sum: Float = (0..HIDDEN_SIZE)
+                    .map(|n| hidden[n] * genes[l1_weight_gene(o, n)])
+                    .sum();
+                fast_fake_sigmoid(sum - genes[l1_bias_gene(o)])
+            })
+            .collect();
+        let output = Brain::new(&genes).proceed_raw(&input);
+        for o in 0..OUTPUT_SIZE {
+            assert!((output[o] - expected[o]).abs() < 1e-5, "{o}");
+        }
+    }
 
     #[test]
     fn full_names_match_slots() {

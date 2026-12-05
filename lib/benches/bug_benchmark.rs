@@ -659,3 +659,10 @@ criterion_main!(benches);
 // (the benchmark world changed with pellet size and the growth floor: 125 bugs)
 // find_nearest_bug (big)               [94.3 µs]   (before: 96.9 µs)
 // environment 30 steps (125 bugs)      [5.15 ms]   (before: 5.38 ms)
+
+// #10 Float is f32, brain log on demand, simple_neural_net with input-major weights (67f3ffd),
+// pinned to a P core
+// brain_forward                        [28.8 ns]   (before the input-major weights: 75.3 ns, f32)
+// whole steps of the 3 579 bug world (bugs-simulator load --steps 1000):
+//   f64 6.20 ms -> f32 4.85 ms -> brain log on demand 4.72 ms -> input-major weights 4.65 ms
+//   (brains of a big world are mostly out of cache, so the faster arithmetic gains little there)
