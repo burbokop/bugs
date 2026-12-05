@@ -263,8 +263,10 @@ pub struct Rules {
     #[serde(default)]
     pub kleiber: bool,
     /// Food of the same resource closer than this fraction of the smaller radius attracts, so
-    /// it tends to merge (see [`physics::FOOD_ATTRACTION_RANGE`], the default). Attraction only
-    /// acts when one of the items moves: resting food doesn't look for neighbours.
+    /// it tends to merge (see [`physics::FOOD_ATTRACTION_RANGE`], the default). Attraction acts
+    /// when one of the items is awake (just placed, moving or touched): every item is checked
+    /// against its neighbours when placed, but two items resting before they were within range
+    /// never attract.
     #[serde(default = "default_food_attraction_range")]
     pub food_attraction_range: Float,
 }
