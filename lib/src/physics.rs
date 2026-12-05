@@ -26,7 +26,8 @@ pub const RESTITUTION: Float = 0.;
 /// Food of the same resource closer than this fraction of the average radius attracts, by
 /// default (a world rule, see [`crate::environment::Rules::food_attraction_range`]).
 pub const FOOD_ATTRACTION_RANGE: Float = 0.1;
-/// Acceleration of the lighter of two attracting food items.
+/// Acceleration of the lighter of two attracting food items when they touch; it falls off with
+/// the inverse square of the distance between their centers.
 pub const FOOD_ATTRACTION: Float = 2.;
 /// Objects lighter than this are treated as if they had this mass.
 pub const MIN_MASS: Float = 1e-3;
