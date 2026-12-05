@@ -134,7 +134,7 @@ Constraints on the recipe graph (checked by tests):
 **Food.**
 - Food holds a single resource (since Kinematic, see there); its radius depends on its amount.
 - A bug only sees and eats food it can consume. Each consumption gene sets the rate for one resource.
-- Expelled resources (waste, overflow, drained resources) are collected in a buffer and dropped as pellets, one per resource, once the buffer reaches 0.5 × the bug's size (at least 0.05). A bug never sees or eats pellets it dropped itself.
+- Expelled resources (waste, overflow, drained resources) are collected in a buffer and dropped as pellets, one per resource, once the buffer reaches 1.0 × the bug's size (at least 0.1; it was 0.5 and 0.05 before Kinematic, doubled to have fewer, bigger pellets). A bug never sees or eats pellets it dropped itself.
 - A corpse is dropped as pellets, one per resource, containing everything: the resource map, growth (as protein) and the embryo.
 
 **Waste.** For each resource, a waste gene sets a threshold as a fraction of capacity. Anything above the threshold is expelled. A threshold ≥ 1 means "never expel".
@@ -263,7 +263,7 @@ The inspiration for this feature comes from several problems. First one is that,
 
 **Food** holds one resource. Corpses and pellets are dropped as one item per resource, placed so they don't overlap (pellets behind the bug).
 - Touching food of the same resource merges into the heavier item: amounts add up, the position is the center of mass and momentum is conserved. The emitter is kept if both had the same one, otherwise it's cleared.
-- Food of the same resource closer than a tenth of the smaller radius attracts (acceleration 2 for the lighter item), so close items tend to merge. In the default preset the number of food items drops by ~20% in the first minute and keeps falling as food clumps.
+- Food of the same resource closer than a tenth of the smaller radius attracts (acceleration 2 for the lighter item), so close items tend to merge. The range is a world rule (`--food-attraction-range`, default 0.1, saved with the world) for experiments. Attraction only acts when one of the items moves (resting food doesn't look for neighbours), so a wider range barely merges food lying around: 20 times the default merged 0.01% more food of the big profiled world in 300 steps. Food count hardly affects performance anyway (searches cost by chunks looked up, resting food is free in the physics pass). In the default preset the number of food items drops by ~20% in the first minute and keeps falling as food clumps.
 
 **Chunks.** Chunk storage is sparse (a hash map of non-empty chunks with a deterministic hasher, iterated in sorted order, so loading a save keeps the order of items; the sorted order is kept up to date instead of sorting on every iteration). Food chunks are 64×64, bug chunks 256×256. Chunks are grouped 8×8 into coarse cells which count their items and know their largest item: nearest searches walk coarse cells ring by ring and skip empty regions as a whole, so searches in barren regions, with long vision ranges or with giant food around cost a handful of lookups. Area queries of the physics pass look chunks up directly when the area is small.
 
