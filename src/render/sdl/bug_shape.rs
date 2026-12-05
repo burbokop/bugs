@@ -238,7 +238,7 @@ pub(crate) fn draw_selection_outline<T>(
 
 /// Thickness of the selection outline per unit of the square root of the body area (the same for
 /// every proportion; a founder's is ~1).
-const SELECTION_OUTLINE_PER_SIZE: Float = 0.06;
+const SELECTION_OUTLINE_PER_SIZE: Float = 0.12;
 /// Thickness of the body outline (half of the selection's).
 const BODY_OUTLINE_PER_SIZE: Float = SELECTION_OUTLINE_PER_SIZE / 2.;
 
