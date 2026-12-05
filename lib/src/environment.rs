@@ -560,6 +560,9 @@ pub struct Environment<T> {
     /// Chunks which may contain awake food.
     #[serde(skip)]
     awake_food_chunks: BTreeSet<RawChunkIndex>,
+    /// Food items awake after the last physics pass (counted while putting slow food to sleep).
+    #[serde(skip)]
+    awake_food_count: usize,
 }
 
 impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
@@ -615,6 +618,7 @@ impl<'de, T: Deserialize<'de> + Clone> Deserialize<'de> for Environment<T> {
             request_buffer: Default::default(),
             rules: val.rules,
             awake_food_chunks: Default::default(),
+            awake_food_count: 0,
         };
         result.refresh_food_index();
         Ok(result)
@@ -655,6 +659,7 @@ impl<T> Environment<T> {
             request_buffer: Default::default(),
             rules: Default::default(),
             awake_food_chunks: Default::default(),
+            awake_food_count: 0,
         };
         result.refresh_food_index();
 
@@ -716,6 +721,7 @@ impl<T> Environment<T> {
             request_buffer: Default::default(),
             rules: Default::default(),
             awake_food_chunks: Default::default(),
+            awake_food_count: 0,
         };
         result.refresh_food_index();
 
@@ -888,6 +894,12 @@ impl<T> Environment<T> {
 
     pub fn food_count(&self) -> usize {
         self.food.len()
+    }
+
+    /// Food items which were moving or being pulled after the last step (sleeping food costs
+    /// nothing in the physics pass, awake food does).
+    pub fn awake_food_count(&self) -> usize {
+        self.awake_food_count
     }
 
     pub(crate) fn find_nearest_food_in_vision_arc(
@@ -1475,12 +1487,19 @@ mod tests {
             env.proceed(Duration::from_millis(1000 / 30), &mut rng);
         }
         assert!(env.food().all(|f| !f.is_awake()), "the blob rests");
+        assert_eq!(env.awake_food_count(), 0);
         env.place_food(FoodCreateInfo {
             position: (-0.5 + big + small + 1., 10.).into(),
             resource: Acetate,
             amount: noneg_float(1.),
             emitter: None,
         });
+        env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        assert_eq!(
+            env.awake_food_count(),
+            env.food().filter(|f| f.is_awake()).count()
+        );
+        assert!(env.awake_food_count() > 0, "the crumb is pulled");
         for _ in 0..300 {
             env.proceed(Duration::from_millis(1000 / 30), &mut rng);
         }
