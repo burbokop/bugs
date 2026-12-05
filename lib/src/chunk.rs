@@ -348,49 +348,69 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     ) where
         F: FnMut(Index, &T),
     {
-        let e = self.max_extent * extent_scale;
         let (min_x, min_y, max_x, max_y) = (*min.x(), *min.y(), *max.x(), *max.y());
-        let (a, b) = Self::key_range((min_x - e, min_y - e).into(), (max_x + e, max_y + e).into());
-        let (ca, cb) = (a.coarse(), b.coarse());
         let (cw, ch) = (
             (W as isize * COARSE) as Float,
             (H as isize * COARSE) as Float,
         );
+        // the occupied chunks of coarse cell `ck` in the key range `a..=b` whose items may
+        // reach into the rectangle
+        let mut visit_cell = |ck: RawChunkIndex,
+                              cell: &CoarseCell,
+                              a: RawChunkIndex,
+                              b: RawChunkIndex,
+                              f: &mut F| {
+            let (x0, y0) = (ck.x as Float * cw, ck.y as Float * ch);
+            let ce = cell.extent * extent_scale;
+            if x0 - ce > max_x || x0 + cw + ce < min_x || y0 - ce > max_y || y0 + ch + ce < min_y {
+                return;
+            }
+            let ys = a.y.max(ck.y * COARSE)..=b.y.min(ck.y * COARSE + COARSE - 1);
+            let xs = a.x.max(ck.x * COARSE)..=b.x.min(ck.x * COARSE + COARSE - 1);
+            for y in ys {
+                for x in xs.clone() {
+                    // empty chunks aren't looked up
+                    if cell.occupied & RawChunkIndex::new(x, y).bit() != 0 {
+                        self.visit_chunk_in_rect(
+                            x,
+                            y,
+                            min_x,
+                            min_y,
+                            max_x,
+                            max_y,
+                            extent_scale,
+                            &mut *f,
+                        );
+                    }
+                }
+            }
+        };
+        let key_range = |e: Float| {
+            Self::key_range((min_x - e, min_y - e).into(), (max_x + e, max_y + e).into())
+        };
+
+        // giant cells on their own (see [`Self::giants`]), with their own extent
+        for ck in &self.giants {
+            if let Some(cell) = self.coarse.get(ck).filter(|c| c.occupied != 0) {
+                let (a, b) = key_range(cell.extent * extent_scale);
+                visit_cell(*ck, cell, a, b, &mut f);
+            }
+        }
+        // the other cells: the range only grows by their extents
+        let (a, b) = key_range(self.ring_extent * extent_scale);
+        let (ca, cb) = (a.coarse(), b.coarse());
         for cy in ca.y..=cb.y {
             for cx in ca.x..=cb.x {
                 // whole empty regions are skipped
                 let ck = RawChunkIndex::new(cx, cy);
-                let Some(cell) = self.coarse.get(&ck).filter(|c| c.occupied != 0) else {
+                let Some(cell) = self
+                    .coarse
+                    .get(&ck)
+                    .filter(|c| c.occupied != 0 && c.extent <= Self::GIANT_EXTENT)
+                else {
                     continue;
                 };
-                let (x0, y0) = (cx as Float * cw, cy as Float * ch);
-                let ce = cell.extent * extent_scale;
-                if x0 - ce > max_x
-                    || x0 + cw + ce < min_x
-                    || y0 - ce > max_y
-                    || y0 + ch + ce < min_y
-                {
-                    continue;
-                }
-                let ys = a.y.max(cy * COARSE)..=b.y.min(cy * COARSE + COARSE - 1);
-                let xs = a.x.max(cx * COARSE)..=b.x.min(cx * COARSE + COARSE - 1);
-                for y in ys {
-                    for x in xs.clone() {
-                        // empty chunks aren't looked up
-                        if cell.occupied & RawChunkIndex::new(x, y).bit() != 0 {
-                            self.visit_chunk_in_rect(
-                                x,
-                                y,
-                                min_x,
-                                min_y,
-                                max_x,
-                                max_y,
-                                extent_scale,
-                                &mut f,
-                            );
-                        }
-                    }
-                }
+                visit_cell(ck, cell, a, b, &mut f);
             }
         }
     }
@@ -1216,6 +1236,57 @@ mod tests {
                     Some,
                 );
                 assert_eq!(found.map(|(_, d)| d.unwrap()), expected);
+            }
+        }
+    }
+
+    /// Area queries find every item reaching into the rectangle, once, also with giant items.
+    #[test]
+    fn rect_queries_find_giant_items() {
+        let mut rng = Pcg64::seed_from_u64(12);
+        let mut items: Vec<Disk> = (0..3000)
+            .map(|_| {
+                Disk(
+                    rng.random_range(-2000. ..2000.),
+                    rng.random_range(-2000. ..2000.),
+                    rng.random_range(0. ..4.),
+                )
+            })
+            .collect();
+        for _ in 0..3 {
+            items.push(Disk(
+                rng.random_range(-2000. ..2000.),
+                rng.random_range(-2000. ..2000.),
+                rng.random_range(300. ..700.),
+            ));
+        }
+        let v: ChunkedVec<Disk, 64, 64> = items.iter().cloned().collect();
+        assert_eq!(v.giants.len(), 3);
+        for _ in 0..500 {
+            let c: Point<Float> = (
+                rng.random_range(-2500. ..2500.),
+                rng.random_range(-2500. ..2500.),
+            )
+                .into();
+            let r = rng.random_range(1. ..50.);
+            let scale = rng.random_range(1. ..2.);
+            let (min, max) = (
+                Point::from((c.x() - r, c.y() - r)),
+                Point::from((c.x() + r, c.y() + r)),
+            );
+            let mut seen = Vec::new();
+            v.for_each_in_rect_scaled(min, max, scale, |_, d| seen.push(d.clone()));
+            for d in &items {
+                let e = d.2 * scale;
+                let reaches = d.0 + e >= *min.x()
+                    && d.0 - e <= *max.x()
+                    && d.1 + e >= *min.y()
+                    && d.1 - e <= *max.y();
+                let count = seen.iter().filter(|s| *s == d).count();
+                assert!(count <= 1, "{d:?} visited {count} times");
+                if reaches {
+                    assert_eq!(count, 1, "{d:?} reaches {min:?}..{max:?} (scale {scale})");
+                }
             }
         }
     }
