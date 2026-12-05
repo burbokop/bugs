@@ -244,7 +244,7 @@ impl<T> Environment<T> {
                     }),
                     shape: RoundedPolygon::circle(center, food.radius().unwrap()),
                     center,
-                    bound: food.radius().unwrap() * (1. + physics::FOOD_ATTRACTION_RANGE),
+                    bound: food.radius().unwrap() * (1. + self.rules.food_attraction_range),
                     inv_mass: 1. / food.mass(),
                     hit_margin: 0.,
                     key: food_key(food.id),
@@ -290,7 +290,7 @@ impl<T> Environment<T> {
                         return;
                     }
                     let radius = food.radius().unwrap();
-                    let reach = m.bound + radius * (1. + physics::FOOD_ATTRACTION_RANGE);
+                    let reach = m.bound + radius * (1. + self.rules.food_attraction_range);
                     let center = V2::from(food.position);
                     if (m.center - center).len_sqr() > reach * reach {
                         return;
@@ -520,7 +520,7 @@ impl<T> Environment<T> {
                     }
                 }
             }
-        } else if gap < physics::FOOD_ATTRACTION_RANGE * ra.min(rb) {
+        } else if gap < self.rules.food_attraction_range * ra.min(rb) {
             // a small pull towards each other, so close items are likely to merge
             let n = delta.normalized_or(fallback_normal(
                 food_key(self.food[fa].id),

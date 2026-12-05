@@ -256,12 +256,30 @@ impl FoodCreateInfo {
 }
 
 /// Optional rules of a world, chosen when it is created.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rules {
     /// Metabolic rates grow with `size^0.75` instead of the size (Kleiber's law, see
     /// `bug::physiology::KLEIBER_EXPONENT`): per unit of tissue small bugs live faster.
     #[serde(default)]
     pub kleiber: bool,
+    /// Food of the same resource closer than this fraction of the smaller radius attracts, so
+    /// it tends to merge (see [`physics::FOOD_ATTRACTION_RANGE`], the default). Attraction only
+    /// acts when one of the items moves: resting food doesn't look for neighbours.
+    #[serde(default = "default_food_attraction_range")]
+    pub food_attraction_range: Float,
+}
+
+fn default_food_attraction_range() -> Float {
+    physics::FOOD_ATTRACTION_RANGE
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            kleiber: false,
+            food_attraction_range: physics::FOOD_ATTRACTION_RANGE,
+        }
+    }
 }
 
 pub struct BugCreateInfo {
@@ -1411,6 +1429,34 @@ mod tests {
     }
 
     #[test]
+    fn food_attraction_range_is_a_world_rule() {
+        use Resource::*;
+        let r = food_radius(noneg_float(1.)).unwrap();
+        // gap of one radius: too far for the default range of 0.1
+        let run = |range: Float| {
+            let mut env = food_env(vec![
+                (0., 0., Acetate, 1., None),
+                (3. * r, 0., Acetate, 1., None),
+            ]);
+            env.set_rules(Rules {
+                food_attraction_range: range,
+                ..Default::default()
+            });
+            let mut rng = Pcg64::seed_from_u64(0);
+            for _ in 0..300 {
+                env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+            }
+            env.food().count()
+        };
+        assert_eq!(run(physics::FOOD_ATTRACTION_RANGE), 2);
+        assert_eq!(run(1.5), 1);
+        // older saves get the default
+        let rules: Rules = serde_json::from_str("{}").unwrap();
+        assert_eq!(rules, Rules::default());
+        assert_eq!(rules.food_attraction_range, physics::FOOD_ATTRACTION_RANGE);
+    }
+
+    #[test]
     fn close_food_attracts_and_merges() {
         use Resource::*;
         // radius ~2.82 each, gap 0.2 < 0.1 * radius
@@ -1716,10 +1762,14 @@ mod calibration {
         }
     }
 
-    /// Rules of calibration runs: `KLEIBER=1` enables Kleiber's law.
+    /// Rules of calibration runs: `KLEIBER=1` enables Kleiber's law, `FOOD_ATTRACTION_RANGE=x`
+    /// sets the attraction range of food.
     fn rules_from_env() -> Rules {
         Rules {
             kleiber: std::env::var("KLEIBER").is_ok_and(|v| v == "1"),
+            food_attraction_range: std::env::var("FOOD_ATTRACTION_RANGE")
+                .map(|v| v.parse().unwrap())
+                .unwrap_or(physics::FOOD_ATTRACTION_RANGE),
         }
     }
 

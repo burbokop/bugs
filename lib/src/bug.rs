@@ -112,9 +112,9 @@ pub mod physiology {
     /// Expelled resources are dropped as a pellet once there is at least this much of them per
     /// unit of size. Waste production scales with size too, so bugs of any size drop pellets at
     /// a similar rate.
-    pub const PELLET_PER_SIZE: NoNeg<Float> = noneg_float(0.5);
+    pub const PELLET_PER_SIZE: NoNeg<Float> = noneg_float(1.);
     /// Smallest pellet, so tiny bugs don't drop crumbs every step.
-    pub const MIN_PELLET: NoNeg<Float> = noneg_float(0.05);
+    pub const MIN_PELLET: NoNeg<Float> = noneg_float(0.1);
 
     /// Body volume per unit of growth: protein pays for volume (see
     /// [`crate::shape::BodyGeometry`]), whatever the shape and proportions, so lengths grow with
@@ -1890,7 +1890,12 @@ mod tests {
         let size = bug.size().unwrap();
         assert_eq!(size, 0.25);
         assert_eq!(bug.metabolic_size(&Rules::default()).unwrap(), size);
-        let kleiber = bug.metabolic_size(&Rules { kleiber: true }).unwrap();
+        let kleiber = bug
+            .metabolic_size(&Rules {
+                kleiber: true,
+                ..Default::default()
+            })
+            .unwrap();
         assert!((kleiber - size.powf(KLEIBER_EXPONENT)).abs() < 1e-12);
     }
 

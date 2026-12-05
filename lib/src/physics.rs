@@ -23,7 +23,8 @@ pub const POSITION_CORRECTION: Float = 0.8;
 pub const SLOP: Float = 0.01;
 /// Fraction of the approaching speed objects bounce off with.
 pub const RESTITUTION: Float = 0.;
-/// Food of the same resource closer than this fraction of the smaller radius attracts.
+/// Food of the same resource closer than this fraction of the smaller radius attracts, by
+/// default (a world rule, see [`crate::environment::Rules::food_attraction_range`]).
 pub const FOOD_ATTRACTION_RANGE: Float = 0.1;
 /// Acceleration of the lighter of two attracting food items.
 pub const FOOD_ATTRACTION: Float = 2.;
