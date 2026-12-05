@@ -205,8 +205,6 @@ pub(crate) struct ChunkedVec<T, const W: usize, const H: usize> {
     order: Vec<RawChunkIndex>,
     coarse: HashMap<RawChunkIndex, CoarseCell, FxBuildHasher>,
     len: usize,
-    /// Upper bound of the extent of all items.
-    max_extent: Float,
     /// Coarse cells whose extent exceeds [`Self::GIANT_EXTENT`]: they hold items reaching far
     /// out of them (e.g. a big blob of merged food). Searches check them on their own, so a few
     /// giant items don't widen every search in the world.
@@ -355,11 +353,11 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         );
         // the occupied chunks of coarse cell `ck` in the key range `a..=b` whose items may
         // reach into the rectangle
-        let mut visit_cell = |ck: RawChunkIndex,
-                              cell: &CoarseCell,
-                              a: RawChunkIndex,
-                              b: RawChunkIndex,
-                              f: &mut F| {
+        let visit_cell = |ck: RawChunkIndex,
+                          cell: &CoarseCell,
+                          a: RawChunkIndex,
+                          b: RawChunkIndex,
+                          f: &mut F| {
             let (x0, y0) = (ck.x as Float * cw, ck.y as Float * ch);
             let ce = cell.extent * extent_scale;
             if x0 - ce > max_x || x0 + cw + ce < min_x || y0 - ce > max_y || y0 + ch + ce < min_y {
@@ -475,7 +473,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             let cell_extent = cell.extent;
             self.note_cell_extent(key.coarse(), cell_extent);
         }
-        self.max_extent = self.max_extent.max(extent);
     }
 
     /// Recomputes extents and kinds (they only grow otherwise) and coarse cells from scratch.
@@ -483,12 +480,10 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     where
         T: Position,
     {
-        self.max_extent = 0.;
         self.coarse.clear();
         for (k, c) in self.chunks.iter_mut() {
             c.extent = c.items.iter().map(|i| i.extent()).fold(0., Float::max);
             c.kinds = c.items.iter().fold(0, |kinds, i| kinds | i.kinds());
-            self.max_extent = self.max_extent.max(c.extent);
             let cell = self.coarse.entry(k.coarse()).or_default();
             cell.items += c.items.len();
             cell.extent = cell.extent.max(c.extent);
@@ -548,7 +543,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     {
         let key = RawChunkIndex::from_position::<W, H>(v.position());
         let (extent, kinds) = (v.extent(), v.kinds());
-        self.max_extent = self.max_extent.max(extent);
         self.chunk_or_insert(key).add(v);
         self.count(key, 1, extent, kinds, true);
         self.len += 1;
@@ -748,7 +742,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         let occupied = !c.items.is_empty();
         self.count(from, -1, 0., 0, occupied);
         let (extent, kinds) = (item.extent(), item.kinds());
-        self.max_extent = self.max_extent.max(extent);
         self.chunk_or_insert(to).add(item);
         self.count(to, 1, extent, kinds, true);
         true
@@ -896,7 +889,6 @@ impl<T: Position, const W: usize, const H: usize> FromIterator<T> for ChunkedVec
             // order would insert most new chunks into the middle of it)
             let key = RawChunkIndex::from_position::<W, H>(v.position());
             let (extent, kinds) = (v.extent(), v.kinds());
-            result.max_extent = result.max_extent.max(extent);
             result.chunks.entry(key).or_default().add(v);
             result.count(key, 1, extent, kinds, true);
             result.len += 1;
@@ -914,7 +906,6 @@ impl<T, const W: usize, const H: usize> Default for ChunkedVec<T, W, H> {
             order: Vec::new(),
             coarse: Default::default(),
             len: 0,
-            max_extent: 0.,
             giants: Vec::new(),
             ring_extent: 0.,
         }
@@ -960,7 +951,6 @@ impl<'de, T: Deserialize<'de> + Position, const W: usize, const H: usize> Deseri
             order,
             coarse: Default::default(),
             len,
-            max_extent: 0.,
             giants: Vec::new(),
             ring_extent: 0.,
         };
