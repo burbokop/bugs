@@ -33,7 +33,7 @@ cargo run --release
 ```bash
 cargo run --release -- new --env-preset circle --renderer sdl --kleiber
 ```
-Add `--kleiber` to make metabolic rates grow with size^0.75 (Kleiber's law), so small bugs live faster. `--food-attraction-range <fraction>` sets how close (as a fraction of their average radius) food of the same resource must be to attract and merge (default 0.1). Rules are saved with the world.
+Add `--kleiber` to make metabolic rates grow with size^0.75 (Kleiber's law), so small bugs live faster. `--food-attraction-range <fraction>` sets how close (as a fraction of their average radius) food of the same resource must be to attract and merge (default 0.1). `--food-attraction-falloff constant` makes the pull the same over the whole range instead of falling off with the inverse square of the distance. Rules are saved with the world.
 
 ### Load environment
 ```bash

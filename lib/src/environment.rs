@@ -270,6 +270,41 @@ pub struct Rules {
     /// never attract.
     #[serde(default = "default_food_attraction_range")]
     pub food_attraction_range: Float,
+    /// How the pull between food items changes with their distance within the range.
+    #[serde(default)]
+    pub food_attraction_falloff: AttractionFalloff,
+}
+
+/// How food attraction changes with the distance between the centers of two items (within the
+/// attraction range). At contact it is [`physics::FOOD_ATTRACTION`] either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AttractionFalloff {
+    /// Falls off with the inverse square of the distance.
+    #[default]
+    InverseSquare,
+    /// The same over the whole range.
+    Constant,
+}
+
+impl std::fmt::Display for AttractionFalloff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InverseSquare => "inverse-square",
+            Self::Constant => "constant",
+        })
+    }
+}
+
+impl std::str::FromStr for AttractionFalloff {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "inverse-square" => Ok(Self::InverseSquare),
+            "constant" => Ok(Self::Constant),
+            _ => Err(format!("{s}: expected inverse-square or constant")),
+        }
+    }
 }
 
 fn default_food_attraction_range() -> Float {
@@ -281,6 +316,7 @@ impl Default for Rules {
         Self {
             kleiber: false,
             food_attraction_range: physics::FOOD_ATTRACTION_RANGE,
+            food_attraction_falloff: AttractionFalloff::InverseSquare,
         }
     }
 }
@@ -1472,6 +1508,41 @@ mod tests {
     }
 
     #[test]
+    fn constant_attraction_pulls_harder_far_away() {
+        use Resource::*;
+        let r = food_radius(noneg_float(1.)).unwrap();
+        // steps until two crumbs a radius apart merge
+        let merge_steps = |falloff: AttractionFalloff| {
+            let mut env = food_env(vec![
+                (0., 0., Acetate, 1., None),
+                (3. * r, 0., Acetate, 1., None),
+            ]);
+            env.set_rules(Rules {
+                food_attraction_range: 1.5,
+                food_attraction_falloff: falloff,
+                ..Default::default()
+            });
+            let mut rng = Pcg64::seed_from_u64(0);
+            (0..600)
+                .find(|_| {
+                    env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+                    env.food().count() == 1
+                })
+                .expect("they merge")
+        };
+        let (constant, inverse_square) = (
+            merge_steps(AttractionFalloff::Constant),
+            merge_steps(AttractionFalloff::InverseSquare),
+        );
+        assert!(constant < inverse_square, "{constant} vs {inverse_square}");
+        assert_eq!("constant".parse(), Ok(AttractionFalloff::Constant));
+        assert_eq!(
+            AttractionFalloff::InverseSquare.to_string(),
+            "inverse-square"
+        );
+    }
+
+    #[test]
     fn a_crumb_is_drawn_into_a_resting_blob() {
         use Resource::*;
         // radii ~28.2 and ~2.8: the gap of 1 is beyond 0.1 of the smaller radius, within 0.1 of
@@ -1814,13 +1885,16 @@ mod calibration {
     }
 
     /// Rules of calibration runs: `KLEIBER=1` enables Kleiber's law, `FOOD_ATTRACTION_RANGE=x`
-    /// sets the attraction range of food.
+    /// sets the attraction range of food, `FOOD_ATTRACTION_FALLOFF=constant` its falloff.
     fn rules_from_env() -> Rules {
         Rules {
             kleiber: std::env::var("KLEIBER").is_ok_and(|v| v == "1"),
             food_attraction_range: std::env::var("FOOD_ATTRACTION_RANGE")
                 .map(|v| v.parse().unwrap())
                 .unwrap_or(physics::FOOD_ATTRACTION_RANGE),
+            food_attraction_falloff: std::env::var("FOOD_ATTRACTION_FALLOFF")
+                .map(|v| v.parse().unwrap())
+                .unwrap_or_default(),
         }
     }
 
