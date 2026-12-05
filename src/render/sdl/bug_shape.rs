@@ -123,8 +123,8 @@ pub(crate) enum BodyFill {
     Parts(Vec<(BugColor, Float)>),
 }
 
-/// Draws the body of `bug` (its hit box) with an outline extending inwards (slightly darker or
-/// lighter than the fill), and its decoration. `reference` adds a thick outline (bug of the
+/// Draws the body of `bug` (its hit box) with an outline extending inwards (in a color
+/// contrasting with the fill), and its decoration. `reference` adds a thick outline (bug of the
 /// selected species).
 pub(crate) fn draw_bug<T>(
     canvas: &mut Canvas<Surface>,
@@ -276,17 +276,54 @@ fn draw_thick_outline<T>(
 }
 
 /// A body outline color: slightly darker than a light fill, slightly lighter than a dark one.
+/// Contrasting color for the outline of a body filled with `fill`: the opposite hue, dark on
+/// light bodies and light on dark ones.
 fn outline_color(fill: Color) -> Color {
-    let luminance = 0.299 * fill.r as Float + 0.587 * fill.g as Float + 0.114 * fill.b as Float;
-    let shade = |c: u8| -> u8 {
-        let c = c as Float;
-        (if luminance > 128. {
-            c * 0.65
-        } else {
-            c + (255. - c) * 0.45
-        }) as u8
+    let (r, g, b) = (
+        fill.r as Float / 255.,
+        fill.g as Float / 255.,
+        fill.b as Float / 255.,
+    );
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let chroma = max - min;
+    let hue = if chroma == 0. {
+        0.
+    } else if max == r {
+        ((g - b) / chroma).rem_euclid(6.)
+    } else if max == g {
+        (b - r) / chroma + 2.
+    } else {
+        (r - g) / chroma + 4.
     };
-    Color::RGB(shade(fill.r), shade(fill.g), shade(fill.b))
+    let lightness = (max + min) / 2.;
+    let saturation = if chroma == 0. {
+        0.
+    } else {
+        chroma / (1. - (2. * lightness - 1.).abs())
+    };
+    let luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+    hsl_to_rgb(
+        (hue + 3.).rem_euclid(6.),
+        saturation,
+        if luminance > 0.5 { 0.15 } else { 0.85 },
+    )
+}
+
+/// Hue in sixths of the circle, saturation and lightness in [0, 1].
+fn hsl_to_rgb(hue: Float, saturation: Float, lightness: Float) -> Color {
+    let chroma = (1. - (2. * lightness - 1.).abs()) * saturation;
+    let x = chroma * (1. - (hue.rem_euclid(2.) - 1.).abs());
+    let (r, g, b) = match hue as u8 {
+        0 => (chroma, x, 0.),
+        1 => (x, chroma, 0.),
+        2 => (0., chroma, x),
+        3 => (0., x, chroma),
+        4 => (x, 0., chroma),
+        _ => (chroma, 0., x),
+    };
+    let m = lightness - chroma / 2.;
+    let channel = |c: Float| ((c + m) * 255.).round().clamp(0., 255.) as u8;
+    Color::RGB(channel(r), channel(g), channel(b))
 }
 
 fn draw_decoration<T>(
@@ -387,6 +424,40 @@ fn draw_decoration<T>(
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Color) -> Float {
+        0.299 * c.r as Float + 0.587 * c.g as Float + 0.114 * c.b as Float
+    }
+
+    #[test]
+    fn outline_contrasts_with_the_fill() {
+        // opposite hue, opposite brightness
+        let outline = outline_color(Color::RGB(255, 80, 80));
+        assert!(
+            outline.b > outline.r && outline.g > outline.r,
+            "{outline:?}"
+        );
+        assert!(luminance(outline) < 64., "{outline:?}");
+        let outline = outline_color(Color::RGB(0, 0, 160));
+        assert!(
+            outline.r > outline.b && outline.g > outline.b,
+            "{outline:?}"
+        );
+        assert!(luminance(outline) > 190., "{outline:?}");
+        // gray: no hue, still far in brightness
+        for v in [0, 100, 128, 200, 255] {
+            let fill = Color::RGB(v, v, v);
+            assert!(
+                (luminance(outline_color(fill)) - luminance(fill)).abs() > 80.,
+                "{v}"
+            );
         }
     }
 }
