@@ -878,7 +878,7 @@ pub fn main() -> Result<(), PlatformError> {
 
                                 window.set_brain_canvas(brain_render_model.render(
                                     bug.brain(),
-                                    brain_log,
+                                    &brain_log,
                                     state.selected_node,
                                     state.view_zooms[0],
                                     window.get_brain_hovered().then(|| {

@@ -433,8 +433,11 @@ pub struct Bug<T> {
     brain: Box<Brain>,
     #[serde(skip)]
     phenotype: Phenotype,
+    /// Input of the last brain step. The rest of the brain log (output and activations) is
+    /// computed from it on demand (see [`Bug::last_brain_log`]): only the selected bug's is
+    /// ever shown, so storing it for every bug every step would be wasted work.
     #[serde(skip)]
-    last_brain_log: Option<Box<BrainLog>>,
+    last_brain_input: Option<Box<brain::Input>>,
     #[serde(skip)]
     last_reactor_log: ReactorLog,
     position: Point<Float>,
@@ -579,7 +582,7 @@ impl<T> Bug<T> {
             signature: features.signature,
             brain: Box::new(features.brain),
             phenotype: features.phenotype,
-            last_brain_log: None,
+            last_brain_input: None,
             last_reactor_log: Default::default(),
             position,
             rotation,
@@ -646,8 +649,19 @@ impl<T> Bug<T> {
         &self.brain
     }
 
-    pub fn last_brain_log(&self) -> Option<&BrainLog> {
-        self.last_brain_log.as_deref()
+    /// Brain log of the last step, recomputed from its input (a forward pass of the brain).
+    pub fn last_brain_log(&self) -> Option<BrainLog> {
+        self.last_brain_input.as_deref().map(|input| {
+            let VerboseOutput {
+                output,
+                activations,
+            } = self.brain.proceed_verbosely(input);
+            BrainLog {
+                input: input.clone(),
+                output,
+                activations,
+            }
+        })
     }
 
     pub fn last_reactor_log(&self) -> &ReactorLog {
@@ -978,9 +992,9 @@ impl<T> Bug<T> {
             return None;
         }
         let expel = self
-            .last_brain_log
-            .as_ref()
-            .map(|log| log.output.expel_rate)
+            .last_brain_input
+            .as_deref()
+            .map(|input| self.brain.proceed(input).expel_rate)
             .unwrap_or(noneg_float(0.));
         Some(self.capacity() * effective_waste_threshold(gene, expel))
     }
@@ -1363,10 +1377,7 @@ impl<T> Bug<T> {
             nearest_bug,
         };
 
-        let VerboseOutput {
-            output: brain_output,
-            activations,
-        } = self.brain.proceed_verbosely(brain_input.clone());
+        let brain_output = self.brain.proceed(&brain_input);
 
         // with Kleiber's law rates grow slower than tissue
         let size = self.metabolic_size(env.rules());
@@ -1542,15 +1553,10 @@ impl<T> Bug<T> {
         }
         self.last_reactor_log = log;
 
-        let log = BrainLog {
-            input: brain_input,
-            output: brain_output,
-            activations,
-        };
-        // the allocation is reused: the log changes every step
-        match &mut self.last_brain_log {
-            Some(b) => **b = log,
-            None => self.last_brain_log = Some(Box::new(log)),
+        // the allocation is reused: the input changes every step
+        match &mut self.last_brain_input {
+            Some(b) => **b = brain_input,
+            None => self.last_brain_input = Some(Box::new(brain_input)),
         }
 
         if self.body.growth < self.min_growth() {
