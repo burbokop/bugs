@@ -247,7 +247,7 @@ struct NewCommand {
     /// Metabolic rates grow with size^0.75 (Kleiber's law): small bugs live faster
     #[arg(long)]
     kleiber: bool,
-    /// Food of the same resource closer than this fraction of the smaller radius attracts,
+    /// Food of the same resource closer than this fraction of the average radius attracts,
     /// so it tends to merge
     #[arg(long, default_value_t = bugs_lib::physics::FOOD_ATTRACTION_RANGE)]
     food_attraction_range: f64,

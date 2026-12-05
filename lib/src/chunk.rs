@@ -373,6 +373,11 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         self.chunks.get_mut(&key).map(|c| c.items.as_mut_slice())
     }
 
+    /// Upper bound of the extent of all items.
+    pub(crate) fn max_extent(&self) -> Float {
+        self.max_extent
+    }
+
     /// Must be called when an item of chunk `key` grows to `extent`.
     pub(crate) fn grow_extent(&mut self, key: RawChunkIndex, extent: Float) {
         if let Some(c) = self.chunks.get_mut(&key) {

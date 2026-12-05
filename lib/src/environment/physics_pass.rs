@@ -279,9 +279,16 @@ impl<T> Environment<T> {
         }
 
         // movers with sleeping food around them
+        let attraction = self.rules.food_attraction_range;
         for (i, m) in movers.iter().enumerate() {
-            let r = m.bound;
             let is_bug = matches!(m.obj, Obj::Bug(_));
+            // food attracts over a fraction of the average radius, so big sleeping food reaches
+            // further than an awake crumb's own bound
+            let r = if is_bug {
+                m.bound
+            } else {
+                m.bound + attraction * 0.5 * self.food.max_extent()
+            };
             self.food.for_each_in_rect(
                 (m.center.x - r, m.center.y - r).into(),
                 (m.center.x + r, m.center.y + r).into(),
@@ -520,7 +527,7 @@ impl<T> Environment<T> {
                     }
                 }
             }
-        } else if gap < self.rules.food_attraction_range * ra.min(rb) {
+        } else if gap < self.rules.food_attraction_range * (ra + rb) * 0.5 {
             // a small pull towards each other, so close items are likely to merge
             let n = delta.normalized_or(fallback_normal(
                 food_key(self.food[fa].id),
