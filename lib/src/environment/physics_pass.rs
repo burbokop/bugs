@@ -81,7 +81,7 @@ impl<T> Environment<T> {
         let mut movers = Vec::with_capacity(self.bugs.len());
         for rc in self.bugs.iter() {
             let mut bug = rc.borrow_mut();
-            bug.integrate(dt);
+            let mass = bug.integrate(dt);
             let local = bug.local_hit_shape();
             let center: V2 = bug.position().into();
             let heading = bug.heading();
@@ -92,7 +92,7 @@ impl<T> Environment<T> {
                     .transformed(center, heading.x, heading.y),
                 center,
                 bound: local.bounding_radius(),
-                inv_mass: 1. / bug.mass(),
+                inv_mass: 1. / mass,
                 hit_margin: bug.collision_margin(),
                 key: bug_key(bug.id()),
             });

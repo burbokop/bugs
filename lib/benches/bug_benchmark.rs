@@ -436,8 +436,59 @@ fn physics_pass(c: &mut Criterion) {
     });
 }
 
+/// A big sparse world, like a long nested rects run: 3000 bugs and 130 000 food items spread
+/// over 40 000 × 40 000 (most chunks within reach of a bug are empty).
+fn sparse_world() -> Environment<StaticTimePoint> {
+    let mut rng: Pcg64 = Seeder::from(&[0xf6]).into_rng();
+    let food = FoodCreateInfo::generate_vec(
+        &mut rng,
+        -20000. ..20000.,
+        -20000. ..20000.,
+        0. ..1.,
+        130_000,
+    );
+    let bugs = BugCreateInfo::generate_vec(
+        &mut rng,
+        -1. ..1.,
+        -20000. ..20000.,
+        -20000. ..20000.,
+        0. ..(PI * 2.),
+        3000,
+    );
+    let mut environment = Environment::new(StaticTimePoint::default(), food, vec![], bugs);
+    // the initial overlaps settle
+    for _ in 0..10 {
+        benchmark_internals::proceed_physics(&mut environment, 1. / 30.);
+    }
+    environment
+}
+
+fn sparse_world_benchmarks(c: &mut Criterion) {
+    let environment = sparse_world();
+    c.bench_function("find_nearest_food x3000 (sparse world)", |b| {
+        b.iter(|| {
+            for bug in environment.bugs() {
+                black_box(bug.find_nearest_food_in_vision_arc(&environment));
+            }
+        })
+    });
+    let snapshot = serde_json::to_string(&environment).unwrap();
+    c.bench_function("physics pass x10 (sparse world)", |b| {
+        b.iter_batched_ref(
+            || serde_json::from_str::<Environment<StaticTimePoint>>(&snapshot).unwrap(),
+            |env| {
+                for _ in 0..10 {
+                    benchmark_internals::proceed_physics(env, 1. / 30.);
+                }
+            },
+            BatchSize::LargeInput,
+        )
+    });
+}
+
 criterion_group!(
     benches,
+    sparse_world_benchmarks,
     find_nearest_food_mostly_inedible,
     physics_pass,
     find_nearest_food_giant,
