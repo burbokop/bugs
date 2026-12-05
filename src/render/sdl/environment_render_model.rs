@@ -12,6 +12,7 @@ use crate::{
     },
     EnvironmentDisplayMode, Tool, NUKE_RADIUS,
 };
+use bugs_lib::utils::float_consts::PI;
 use bugs_lib::{
     environment::{Environment, BUG_CHUNK_SIZE, FOOD_CHUNK_SIZE},
     food_source::FoodSourceShape,
@@ -24,7 +25,6 @@ use sdl2::{
     surface::Surface,
 };
 use slint::{Rgba8Pixel, SharedPixelBuffer};
-use std::f64::consts::PI;
 
 /// Line from each drained bug to its drainer with dots flowing towards the drainer.
 ///
@@ -78,7 +78,7 @@ fn draw_drain_links<T>(
             )
             .unwrap();
         for k in 0..DOTS {
-            let t = (time * 1.5 + k as f64 / DOTS as f64).fract();
+            let t = (time * 1.5 + k as f64 / DOTS as f64).fract() as Float;
             let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
             let on_canvas = x > -dot_radius
                 && y > -dot_radius

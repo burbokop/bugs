@@ -45,7 +45,7 @@ struct NewCommand {
     /// Food of the same resource closer than this fraction of the average radius attracts,
     /// so it tends to merge
     #[arg(long, default_value_t = bugs_lib::physics::FOOD_ATTRACTION_RANGE)]
-    food_attraction_range: f64,
+    food_attraction_range: Float,
     /// How food attraction changes with distance within the range: inverse-square or constant
     #[arg(long, default_value_t = bugs_lib::environment::AttractionFalloff::default())]
     food_attraction_falloff: bugs_lib::environment::AttractionFalloff,
@@ -61,6 +61,9 @@ struct LoadCommand {
     /// If true, continuously checks memory in another thread and panics if it reaches maximum
     #[arg(long, action = ArgAction::Set, default_value = "true")]
     check_memory_usage: bool,
+    /// Benchmark mode: run this many steps, print the average step time and exit without saving
+    #[arg(long)]
+    steps: Option<u64>,
 }
 
 fn save<T: Serialize>(environment: &SeededEnvironment<T>) {
@@ -80,7 +83,7 @@ fn main() {
     let args = Args::parse();
     let the_beginning_of_times = StaticTimePoint::default();
 
-    let (mut environment, timeout, check_memory_usage) = match args {
+    let (mut environment, timeout, check_memory_usage, steps) = match args {
         Args::New(command) => {
             println!("Run simulation with seed: {}", command.seed);
             (
@@ -95,6 +98,7 @@ fn main() {
                 }),
                 command.timeout,
                 command.check_memory_usage,
+                None,
             )
         }
         Args::Load(command) => {
@@ -103,6 +107,7 @@ fn main() {
                 serde_json::from_str(&std::fs::read_to_string(command.file).unwrap()).unwrap(),
                 command.timeout,
                 command.check_memory_usage,
+                command.steps,
             )
         }
     };
@@ -140,6 +145,24 @@ fn main() {
     .expect("Error setting Ctrl-C handler");
 
     let sim_dt = Duration::from_millis(1000 / 30);
+
+    if let Some(steps) = steps {
+        let start = Instant::now();
+        for _ in 0..steps {
+            environment.proceed(sim_dt);
+        }
+        let elapsed = start.elapsed();
+        println!(
+            "{} steps in {:.2?}: {:.3} ms per step, population: {}, food: {}",
+            steps,
+            elapsed,
+            elapsed.as_secs_f64() * 1000. / steps as f64,
+            environment.bugs_count(),
+            environment.food_count(),
+        );
+        return;
+    }
+
     let real_simulation_start_time = Instant::now();
     let mut last_cycle_instant = real_simulation_start_time.clone();
     let mut last_log_instant = real_simulation_start_time.clone();
@@ -159,7 +182,7 @@ fn main() {
                 environment.bugs_count(),
                 environment.food_count(),
                 time_speed,
-                environment.bugs_count() as Float * time_speed
+                environment.bugs_count() as f64 * time_speed
             );
             last_log_instant = now
         }

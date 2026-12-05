@@ -1,9 +1,10 @@
 mod physics_pass;
 
+use crate::utils::float_consts::PI;
+
 use std::{
     cell::{Ref, RefCell, RefMut},
     collections::BTreeSet,
-    f64::consts::PI,
     ops::Deref,
     rc::Rc,
     time::Duration,
@@ -838,7 +839,7 @@ impl<T> Environment<T> {
                 .iter()
                 .any(|r| matches!(r, EnvironmentRequest::Suicide));
             if !dies {
-                bug_movers.push(b, &mut bug, Some(dt.as_secs_f64()), stored_in);
+                bug_movers.push(b, &mut bug, Some(dt.as_secs_f64() as Float), stored_in);
             }
             drop(bug);
             requesters.push((Requester::Bug(b.clone()), buffer.len()));
@@ -908,7 +909,7 @@ impl<T> Environment<T> {
 
         drop(all_requests);
         self.request_buffer = buffer;
-        self.proceed_physics_with(dt.as_secs_f64(), bug_movers, newborns);
+        self.proceed_physics_with(dt.as_secs_f64() as Float, bug_movers, newborns);
 
         if self.speciation.recluster_due(&self.now) {
             let mut members: Vec<_> = self.bugs.iter().map(|b| b.borrow_mut()).collect();

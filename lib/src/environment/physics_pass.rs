@@ -85,7 +85,7 @@ fn food_key(id: usize) -> u64 {
 /// so twins born at the same spot spread out in different directions.
 fn fallback_normal(a: u64, b: u64) -> V2 {
     let h = (a.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ b).wrapping_mul(0xD6E8_FEB8_6659_FD93);
-    let angle = (h >> 11) as Float / (1u64 << 53) as Float * std::f64::consts::TAU;
+    let angle = (h >> 11) as Float / (1u64 << 53) as Float * crate::utils::float_consts::TAU;
     V2::new(angle.cos(), angle.sin())
 }
 
