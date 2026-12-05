@@ -511,10 +511,27 @@ fn founder_metabolism() -> Vec<(usize, Float)> {
 }
 
 /// Vision arc check of the nearest searches, precomputed once per search.
+///
+/// A circle is seen if it overlaps the vision cone (apex at the bug, axis along the vision
+/// rotation, half angle `half_arc`): either its center is within the cone, or it reaches over
+/// one of the two edges of the cone. Tested with dot and cross products of vectors computed once
+/// per search, so items need no trigonometry (it was an `atan2`, an `asin` and angle
+/// normalizations per item). The same test as "the direction to the center is within the arc
+/// widened by `asin(radius / distance)` on each side", up to rounding at the very edge.
 struct VisionTest {
     position: Point<Float>,
+    vision_rotation: Angle<Float>,
     half_arc: Float,
-    arc: Range<Angle<Float>>,
+    /// Computed on the first test: many searches test no item at all.
+    cone: std::cell::OnceCell<VisionCone>,
+}
+
+struct VisionCone {
+    /// Unit vector along the vision rotation.
+    axis: V2,
+    cos_half_arc: Float,
+    /// Unit vectors along the edges of the arc.
+    edges: [V2; 2],
 }
 
 impl VisionTest {
@@ -525,35 +542,47 @@ impl VisionTest {
     ) -> Self {
         Self {
             position,
+            vision_rotation,
             half_arc: vision_half_arc.unwrap().radians(),
-            arc: Range {
-                start: vision_rotation - vision_half_arc.unwrap(),
-                end: vision_rotation + vision_half_arc.unwrap(),
-            },
+            cone: std::cell::OnceCell::new(),
         }
     }
 
-    /// Whether any part of a circle at `other` of `radius` is within the vision arc (needs an
-    /// `atan2`).
+    fn cone(&self) -> &VisionCone {
+        self.cone.get_or_init(|| {
+            let axis = V2::new(self.vision_rotation.cos(), self.vision_rotation.sin());
+            let (sin, cos) = self.half_arc.sin_cos();
+            VisionCone {
+                axis,
+                cos_half_arc: cos,
+                edges: [axis.rotated(cos, -sin), axis.rotated(cos, sin)],
+            }
+        })
+    }
+
+    /// Whether any part of a circle at `other` of `radius` is within the vision arc.
     #[inline]
     fn in_arc(&self, other: Point<Float>, radius: Float) -> bool {
         if self.half_arc >= PI {
             return true;
         }
-        let to_other = other - self.position;
+        let to_other = V2::from(other) - V2::from(self.position);
         let distance = to_other.len();
         if distance <= radius {
             return true;
         }
-        // the circle is seen under this angle from its center direction
-        let widen = (radius / distance).asin();
-        if self.half_arc + widen >= PI {
+        let cone = self.cone();
+        // the center is within the cone: the angle to the axis is at most the half arc
+        if to_other.dot(cone.axis) >= distance * cone.cos_half_arc {
             return true;
         }
-        to_other.angle().is_contained_in(Range {
-            start: self.arc.start - DeltaAngle::from_radians(widen),
-            end: self.arc.end + DeltaAngle::from_radians(widen),
-        })
+        // the circle reaches over an edge (a ray from the apex): it is ahead of the apex along
+        // the edge, and the edge passes within `radius` of its center
+        radius > 0.
+            && cone
+                .edges
+                .iter()
+                .any(|e| to_other.dot(*e) >= 0. && e.cross(to_other).abs() <= radius)
     }
 }
 
@@ -1316,6 +1345,58 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    /// The vector arc test agrees with the angle based one (the circle's direction within the
+    /// arc widened by `asin(radius / distance)`), except within a hair of the arc's edge.
+    #[test]
+    fn vision_test_matches_angle_based_test() {
+        let mut rng = Pcg64::seed_from_u64(3);
+        let mut checked = 0;
+        for _ in 0..200_000 {
+            let position: Point<Float> =
+                (rng.random_range(-50. ..50.), rng.random_range(-50. ..50.)).into();
+            let rotation = Angle::from_radians(rng.random_range(0. ..2. * PI));
+            let half_arc = rng.random_range(0. ..3.3 as Float);
+            let other: Point<Float> = (
+                rng.random_range(-200. ..200.),
+                rng.random_range(-200. ..200.),
+            )
+                .into();
+            let radius = if rng.random_bool(0.3) {
+                0.
+            } else {
+                rng.random_range(0. ..40.)
+            };
+            let vision = VisionTest::new(
+                position,
+                rotation,
+                DeltaAngle::from_radians(NoNeg::wrap(half_arc).unwrap()),
+            );
+            let to_other = other - position;
+            let distance = to_other.len();
+            // angle between the direction to the circle and the vision axis
+            let off_axis = to_other.angle().signed_distance(rotation).radians().abs();
+            let reference = half_arc >= PI || distance <= radius || {
+                let widen = (radius / distance).asin();
+                off_axis <= half_arc + widen
+            };
+            let edge = half_arc
+                + if distance > radius {
+                    (radius / distance).asin()
+                } else {
+                    0.
+                };
+            if (off_axis - edge).abs() > 1e-3 {
+                checked += 1;
+                assert_eq!(
+                    vision.in_arc(other, radius),
+                    reference,
+                    "{position:?} {rotation:?} {half_arc} {other:?} {radius}"
+                );
+            }
+        }
+        assert!(checked > 190_000);
+    }
     use crate::{
         env_presets,
         species::{CorrespondenceBasis, Method, SpeciesId},
