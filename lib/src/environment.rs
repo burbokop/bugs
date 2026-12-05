@@ -57,10 +57,6 @@ pub fn food_radius(amount: NoNeg<Float>) -> NoNeg<Float> {
 }
 
 impl Food {
-    pub(crate) fn id(&self) -> usize {
-        self.id
-    }
-
     pub fn position(&self) -> Point<Float> {
         self.position
     }
@@ -767,10 +763,24 @@ impl<T> Environment<T> {
                 requesters.push((Requester::FoodSource(food_source.clone()), buffer.len()));
             }
         }
+        // every bug decides, then moves right away: each bug (big, so a cache miss) is visited
+        // once, and the physics pass gets what it needs about it
+        let mut bug_movers = physics_pass::BugMovers::with_capacity(self.bugs.len());
         for b in self.bugs.iter() {
-            b.as_ref().borrow_mut().proceed(&self, dt, rng, &mut buffer);
+            let mut bug = b.borrow_mut();
+            let start = buffer.len();
+            let stored_in = BugsChunkedVec::<T>::key_of(bug.position());
+            bug.proceed(&self, dt, rng, &mut buffer);
+            let dies = buffer[start..]
+                .iter()
+                .any(|r| matches!(r, EnvironmentRequest::Suicide));
+            if !dies {
+                bug_movers.push(b, &mut bug, Some(dt.as_secs_f64()), stored_in);
+            }
+            drop(bug);
             requesters.push((Requester::Bug(b.clone()), buffer.len()));
         }
+        let mut newborns = Vec::new();
 
         let mut all_requests = buffer.drain(..);
         let mut start = 0;
@@ -823,7 +833,7 @@ impl<T> Environment<T> {
                         );
                         for mut bug in children.drain(..) {
                             bug.set_species(species);
-                            self.push_bug(bug);
+                            newborns.push(self.push_bug(bug));
                         }
                     }
                     EnvironmentRequest::PlaceFood(food_create_info) => {
@@ -835,7 +845,7 @@ impl<T> Environment<T> {
 
         drop(all_requests);
         self.request_buffer = buffer;
-        self.proceed_physics(dt.as_secs_f64());
+        self.proceed_physics_with(dt.as_secs_f64(), bug_movers, newborns);
 
         if self.speciation.recluster_due(&self.now) {
             let mut members: Vec<_> = self.bugs.iter().map(|b| b.borrow_mut()).collect();
@@ -982,9 +992,11 @@ impl<T> Environment<T> {
     }
 
     /// The only way a bug enters the world after construction, so species populations stay in sync.
-    fn push_bug(&mut self, bug: Bug<T>) {
+    fn push_bug(&mut self, bug: Bug<T>) -> Rc<RefCell<Bug<T>>> {
         self.speciation.register_birth(bug.species());
-        self.bugs.push(Rc::new(RefCell::new(bug)));
+        let rc = Rc::new(RefCell::new(bug));
+        self.bugs.push(rc.clone());
+        rc
     }
 
     pub fn speciation(&self) -> &Speciation<T> {

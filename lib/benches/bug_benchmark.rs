@@ -473,6 +473,22 @@ fn sparse_world_benchmarks(c: &mut Criterion) {
         })
     });
     let snapshot = serde_json::to_string(&environment).unwrap();
+    c.bench_function("sparse world 10 steps (3000 bugs)", |b| {
+        b.iter_batched_ref(
+            || {
+                (
+                    serde_json::from_str::<Environment<StaticTimePoint>>(&snapshot).unwrap(),
+                    Seeder::from(&[0xf5]).into_rng::<Pcg64>(),
+                )
+            },
+            |(env, rng)| {
+                for _ in 0..10 {
+                    env.proceed(Duration::from_millis(1000 / 30), rng);
+                }
+            },
+            BatchSize::LargeInput,
+        )
+    });
     c.bench_function("physics pass x10 (sparse world)", |b| {
         b.iter_batched_ref(
             || serde_json::from_str::<Environment<StaticTimePoint>>(&snapshot).unwrap(),

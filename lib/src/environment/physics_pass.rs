@@ -67,6 +67,53 @@ struct Part {
     key: u64,
 }
 
+/// What the physics pass needs about the bugs, prepared when each bug is visited for its
+/// decisions (see [`BugMovers::push`]).
+pub(super) struct BugMovers<T> {
+    movers: Vec<Mover<T>>,
+    /// Chunk each bug is stored in (of its position before it moved).
+    stored_in: Vec<RawChunkIndex>,
+}
+
+impl<T> BugMovers<T> {
+    pub(super) fn with_capacity(n: usize) -> Self {
+        Self {
+            movers: Vec::with_capacity(n),
+            stored_in: Vec::with_capacity(n),
+        }
+    }
+
+    /// Moves `bug` (if `dt` is given) and prepares its part of the physics pass. `stored_in`
+    /// is the chunk it is stored in.
+    pub(super) fn push(
+        &mut self,
+        rc: &Rc<RefCell<Bug<T>>>,
+        bug: &mut Bug<T>,
+        dt: Option<Float>,
+        stored_in: RawChunkIndex,
+    ) {
+        let mass = match dt {
+            Some(dt) => bug.integrate(dt),
+            None => bug.mass(),
+        };
+        let local = bug.local_hit_shape();
+        let center: V2 = bug.position().into();
+        let heading = bug.heading();
+        self.movers.push(Mover {
+            obj: Obj::Bug(rc.clone()),
+            shape: local
+                .with_radius(local.radius - bug.collision_margin())
+                .transformed(center, heading.x, heading.y),
+            center,
+            bound: bug.bounding_radius(),
+            inv_mass: 1. / mass,
+            hit_margin: bug.collision_margin(),
+            key: bug_key(bug.id()),
+        });
+        self.stored_in.push(stored_in);
+    }
+}
+
 /// Bug touching a bug that drains it, with the depth of the hit box overlap.
 #[derive(Clone, Copy)]
 struct DrainContact {
@@ -75,28 +122,35 @@ struct DrainContact {
 }
 
 impl<T> Environment<T> {
-    /// Moves every object for `dt` seconds and resolves collisions.
+    /// Moves every object for `dt` seconds and resolves collisions (moving the bugs here too).
     pub(super) fn proceed_physics(&mut self, dt: Float) {
-        // bugs move (each bug is visited once: they are big, so visits are cache misses)
-        let mut movers = Vec::with_capacity(self.bugs.len());
+        let mut bug_movers = BugMovers::with_capacity(self.bugs.len());
         for rc in self.bugs.iter() {
             let mut bug = rc.borrow_mut();
-            let mass = bug.integrate(dt);
-            let local = bug.local_hit_shape();
-            let center: V2 = bug.position().into();
-            let heading = bug.heading();
-            movers.push(Mover {
-                obj: Obj::Bug(rc.clone()),
-                shape: local
-                    .with_radius(local.radius - bug.collision_margin())
-                    .transformed(center, heading.x, heading.y),
-                center,
-                bound: local.bounding_radius(),
-                inv_mass: 1. / mass,
-                hit_margin: bug.collision_margin(),
-                key: bug_key(bug.id()),
-            });
+            let stored_in = super::BugsChunkedVec::<T>::key_of(bug.position());
+            bug_movers.push(rc, &mut bug, Some(dt), stored_in);
         }
+        self.proceed_physics_with(dt, bug_movers, vec![]);
+    }
+
+    /// Moves food for `dt` seconds and resolves collisions. Bugs have already moved
+    /// (`bug_movers`), except `newborns`, which were just placed.
+    pub(super) fn proceed_physics_with(
+        &mut self,
+        dt: Float,
+        mut bug_movers: BugMovers<T>,
+        newborns: Vec<Rc<RefCell<Bug<T>>>>,
+    ) {
+        for rc in &newborns {
+            let mut bug = rc.borrow_mut();
+            let key = super::BugsChunkedVec::<T>::key_of(bug.position());
+            bug_movers.push(rc, &mut bug, None, key);
+        }
+        let BugMovers {
+            mut movers,
+            stored_in,
+        } = bug_movers;
+        let bug_count = movers.len();
 
         // awake food glides
         let mut food_chunks = std::mem::take(&mut self.awake_food_chunks);
@@ -116,7 +170,7 @@ impl<T> Environment<T> {
         }
         self.collect_food_movers(&food_chunks, &mut movers);
         let pairs = self.find_pairs(&movers);
-        let mut drains = vec![None; self.bugs.len()];
+        let mut drains = vec![None; bug_count];
         for (a, b) in pairs {
             self.resolve(&mut movers, a, b, dt, &mut drains, &mut food_chunks);
         }
@@ -136,7 +190,17 @@ impl<T> Environment<T> {
                 },
             );
         }
-        self.bugs.shuffle();
+        // bugs which left their chunk (only they are looked up)
+        for (i, from) in stored_in.into_iter().enumerate() {
+            let to = super::BugsChunkedVec::<T>::key_of(movers[i].center.into());
+            if to != from {
+                let Obj::Bug(rc) = &movers[i].obj else {
+                    unreachable!("bugs come first");
+                };
+                let moved = self.bugs.relocate(from, to, |b| Rc::ptr_eq(b, rc));
+                debug_assert!(moved);
+            }
+        }
 
         // slow food falls asleep, unless it was touched: it may now overlap other sleeping food
         for key in food_chunks {

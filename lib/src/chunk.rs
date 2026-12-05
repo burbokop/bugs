@@ -373,11 +373,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         self.chunks.get_mut(&key).map(|c| c.items.as_mut_slice())
     }
 
-    /// Upper bound of the extent of all items.
-    pub(crate) fn max_extent(&self) -> Float {
-        self.max_extent
-    }
-
     /// Must be called when an item of chunk `key` grows to `extent`.
     pub(crate) fn grow_extent(&mut self, key: RawChunkIndex, extent: Float) {
         if let Some(c) = self.chunks.get_mut(&key) {
@@ -458,33 +453,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         key
     }
 
-    /// Index of the first item satisfying `predicate` among chunks within `range` of `position`.
-    pub(crate) fn index_of_in_range<P>(
-        &self,
-        mut predicate: P,
-        position: Point<Float>,
-        range: NoNeg<Float>,
-    ) -> Option<Index>
-    where
-        P: FnMut(&T) -> bool,
-    {
-        let r = range.unwrap();
-        let (min, max) = Self::key_range(
-            (position.x() - r, position.y() - r).into(),
-            (position.x() + r, position.y() + r).into(),
-        );
-        self.keys_in_range(min, max).into_iter().find_map(|k| {
-            self.chunks[&k]
-                .items
-                .iter()
-                .position(&mut predicate)
-                .map(|item_index| Index {
-                    chunk_index: k,
-                    item_index,
-                })
-        })
-    }
-
+    #[cfg(test)]
     pub(crate) fn remove(&mut self, index: Index) -> T {
         self.len -= 1;
         let items = &mut self.chunks.get_mut(&index.chunk_index).unwrap().items;
@@ -624,8 +593,37 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         chunks.into_iter().flat_map(|(_, c)| c.items.iter_mut())
     }
 
+    /// The chunk of `position`.
+    pub(crate) fn key_of(position: Point<Float>) -> RawChunkIndex {
+        RawChunkIndex::from_position::<W, H>(position)
+    }
+
+    /// Moves the first item of chunk `from` satisfying `is_it` into chunk `to`. Returns false if
+    /// there is no such item.
+    pub(crate) fn relocate<P>(&mut self, from: RawChunkIndex, to: RawChunkIndex, is_it: P) -> bool
+    where
+        T: Position,
+        P: FnMut(&T) -> bool,
+    {
+        let Some(c) = self.chunks.get_mut(&from) else {
+            return false;
+        };
+        let Some(i) = c.items.iter().position(is_it) else {
+            return false;
+        };
+        let item = c.items.remove(i);
+        let occupied = !c.items.is_empty();
+        self.count(from, -1, 0., 0, occupied);
+        let (extent, kinds) = (item.extent(), item.kinds());
+        self.max_extent = self.max_extent.max(extent);
+        self.chunk_or_insert(to).add(item);
+        self.count(to, 1, extent, kinds, true);
+        true
+    }
+
     /// Moves items of chunk `key` that left it into the chunks of their positions.
     /// Calls `moved_to` with every chunk that received an item.
+    #[cfg(test)]
     pub(crate) fn rechunk<F>(&mut self, key: RawChunkIndex, moved_to: F)
     where
         T: Position,
@@ -670,16 +668,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             self.chunk_or_insert(new_key).add(item);
             self.count(new_key, 1, extent, kinds, true);
             moved_to(new_key);
-        }
-    }
-
-    /// Moves all items to chunks corresponding to their position.
-    pub(crate) fn shuffle(&mut self)
-    where
-        T: Position,
-    {
-        for key in self.order.clone() {
-            self.rechunk(key, |_| {});
         }
     }
 
