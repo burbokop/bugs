@@ -1275,6 +1275,19 @@ pub mod benchmark_internals {
 
     use super::Environment;
 
+    /// The searches every bug makes in a step: the nearest food and the nearest bug, with the
+    /// searching bug borrowed mutably (as in a step, so it doesn't find itself). Returns how
+    /// many searches found something.
+    pub fn nearest_searches_of_all_bugs<T>(env: &Environment<T>) -> usize {
+        let mut found = 0;
+        for b in env.bugs.iter() {
+            let bug = b.borrow_mut();
+            found += bug.find_nearest_food_in_vision_arc(env).is_some() as usize;
+            found += bug.find_nearest_bug_in_vision_arc(env).is_some() as usize;
+        }
+        found
+    }
+
     pub fn find_bug_by_id<T>(env: &Environment<T>, id: usize) -> Option<Rc<RefCell<Bug<T>>>> {
         env.bugs
             .iter()

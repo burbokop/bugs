@@ -99,9 +99,20 @@ impl RawChunkIndex {
     /// [`Self::distance_sqr`] for a grid of cells `w` by `h`.
     #[inline]
     fn distance_sqr_sized(&self, w: Float, h: Float, p: Point<Float>) -> Float {
-        let (x0, y0) = (self.x as Float * w, self.y as Float * h);
-        let dx = (x0 - p.x()).max(p.x() - (x0 + w)).max(0.);
-        let dy = (y0 - p.y()).max(p.y() - (y0 + h)).max(0.);
+        // comparisons instead of `max` (which also handles NaN, at a cost): searches call this
+        // for every chunk and coarse cell they consider
+        #[inline(always)]
+        fn gap(v: Float, start: Float, size: Float) -> Float {
+            if v < start {
+                start - v
+            } else if v > start + size {
+                v - (start + size)
+            } else {
+                0.
+            }
+        }
+        let dx = gap(*p.x(), self.x as Float * w, w);
+        let dy = gap(*p.y(), self.y as Float * h, h);
         dx * dx + dy * dy
     }
 
@@ -568,7 +579,8 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             if bound >= best_distance {
                 break;
             }
-            for ck in ring_keys(center, ring) {
+            for i in 0..ring_len(ring) {
+                let ck = ring_key(center, ring, i);
                 if !coarse_may_be_closer(&ck, self.max_extent, best_distance) {
                     continue;
                 }
@@ -704,25 +716,50 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     }
 }
 
-/// Keys of the square ring of chunks at Chebyshev distance `ring` from `center`.
+/// Number of keys in the square ring of chunks at Chebyshev distance `ring` (see [`ring_key`]).
+#[inline]
+fn ring_len(ring: isize) -> isize {
+    if ring == 0 {
+        1
+    } else {
+        8 * ring
+    }
+}
+
+/// Key `i` (`0..ring_len(ring)`) of the square ring of chunks at Chebyshev distance `ring` from
+/// `center`: the top and bottom rows (interleaved, left to right), then the left and right
+/// columns without corners (interleaved, top to bottom). Computed by index, so searches loop
+/// over a ring without an iterator chain.
+#[inline]
+fn ring_key(center: RawChunkIndex, ring: isize, i: isize) -> RawChunkIndex {
+    if ring == 0 {
+        return center;
+    }
+    let row_keys = 2 * (2 * ring + 1);
+    if i < row_keys {
+        let x = center.x - ring + i / 2;
+        let y = if i % 2 == 0 {
+            center.y - ring
+        } else {
+            center.y + ring
+        };
+        RawChunkIndex::new(x, y)
+    } else {
+        let j = i - row_keys;
+        let y = center.y - ring + 1 + j / 2;
+        let x = if j % 2 == 0 {
+            center.x - ring
+        } else {
+            center.x + ring
+        };
+        RawChunkIndex::new(x, y)
+    }
+}
+
+/// Keys of the square ring of chunks at Chebyshev distance `ring` from `center` (see
+/// [`ring_key`] for the order).
 fn ring_keys(center: RawChunkIndex, ring: isize) -> impl Iterator<Item = RawChunkIndex> {
-    let (cx, cy) = (center.x, center.y);
-    let side = if ring == 0 { 1 } else { 2 * ring + 1 };
-    // top and bottom rows, then left and right columns without corners
-    let rows = (0..side).flat_map(move |i| {
-        let x = cx - ring + i;
-        let top = RawChunkIndex::new(x, cy - ring);
-        let bottom = RawChunkIndex::new(x, cy + ring);
-        std::iter::once(top).chain((ring > 0).then_some(bottom))
-    });
-    let cols = (1..(side - 1).max(1)).flat_map(move |i| {
-        let y = cy - ring + i;
-        [
-            RawChunkIndex::new(cx - ring, y),
-            RawChunkIndex::new(cx + ring, y),
-        ]
-    });
-    rows.chain(cols.filter(move |_| ring > 0))
+    (0..ring_len(ring)).map(move |i| ring_key(center, ring, i))
 }
 
 impl<T, const W: usize, const H: usize> std::ops::Index<Index> for ChunkedVec<T, W, H> {
@@ -866,6 +903,38 @@ mod tests {
         for (k, cell) in &pushed.coarse {
             assert_eq!(collected.coarse[k].occupied, cell.occupied);
             assert_eq!(collected.coarse[k].items, cell.items);
+        }
+    }
+
+    /// The order of ring keys decides which of equally distant items a search finds: it must
+    /// not change (this is the order of the original iterator implementation).
+    #[test]
+    fn ring_key_order_is_stable() {
+        fn reference(center: RawChunkIndex, ring: isize) -> Vec<RawChunkIndex> {
+            let (cx, cy) = (center.x, center.y);
+            let side = if ring == 0 { 1 } else { 2 * ring + 1 };
+            let mut keys = Vec::new();
+            for i in 0..side {
+                keys.push(RawChunkIndex::new(cx - ring + i, cy - ring));
+                if ring > 0 {
+                    keys.push(RawChunkIndex::new(cx - ring + i, cy + ring));
+                }
+            }
+            if ring > 0 {
+                for i in 1..side - 1 {
+                    keys.push(RawChunkIndex::new(cx - ring, cy - ring + i));
+                    keys.push(RawChunkIndex::new(cx + ring, cy - ring + i));
+                }
+            }
+            keys
+        }
+        let c = RawChunkIndex::new(-5, 7);
+        for ring in 0..6 {
+            assert_eq!(
+                ring_keys(c, ring).collect::<Vec<_>>(),
+                reference(c, ring),
+                "{ring}"
+            );
         }
     }
 

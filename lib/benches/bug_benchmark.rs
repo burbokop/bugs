@@ -233,6 +233,21 @@ fn brain_forward(c: &mut Criterion) {
     });
 }
 
+/// The nearest food and nearest bug searches of every bug of an evolved world, as in a step
+/// (the dedicated search benchmarks above use much denser, artificial layouts).
+fn nearest_searches_world(c: &mut Criterion) {
+    let mut env = env_presets::less_food_further_from_center(StaticTimePoint::default(), [7; 32]);
+    // ~20 simulated minutes (as in `environment_step`): ~190 bugs, lots of food
+    for _ in 0..(30 * 60 * 20) {
+        env.proceed(Duration::from_millis(1000 / 30));
+    }
+    let bugs = env.bugs_count();
+    c.bench_function(
+        &format!("nearest searches of all bugs ({bugs} bugs)"),
+        |b| b.iter(|| black_box(benchmark_internals::nearest_searches_of_all_bugs(&env))),
+    );
+}
+
 /// Whole simulation steps of a world with a mid sized population. Every measurement starts from
 /// the same snapshot, so the world doesn't drift between iterations.
 fn environment_step(c: &mut Criterion) {
@@ -593,6 +608,7 @@ criterion_group!(
     find_nearest_bug,
     brain_forward,
     environment_step,
+    nearest_searches_world,
 );
 criterion_main!(benches);
 
