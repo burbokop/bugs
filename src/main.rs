@@ -716,6 +716,9 @@ pub fn main() -> Result<(), PlatformError> {
                     time_speed: state.time_speed as f32,
                     bugs_count: state.environment.bugs_count() as i32,
                     food_count: state.environment.food_count() as i32,
+                    awake_food_count: state.environment.awake_food_count() as i32,
+                    kleiber: state.environment.rules().kleiber,
+                    food_attraction_range: state.environment.rules().food_attraction_range as f32,
                 });
                 window.set_fps(frame_meter.rate(now) as f32);
                 window.set_tps(state.tick_meter.rate(now) as f32);

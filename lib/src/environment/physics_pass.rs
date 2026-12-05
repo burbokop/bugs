@@ -241,6 +241,7 @@ impl<T> Environment<T> {
 
         // slow food falls asleep, unless it was touched: it may now overlap other sleeping food,
         // or it is being pulled and gathers speed over several steps
+        self.awake_food_count = 0;
         for key in food_chunks {
             let mut any_awake = false;
             if let Some(items) = self.food.chunk_mut(key) {
@@ -253,6 +254,7 @@ impl<T> Environment<T> {
                         food.awake = false;
                     }
                     any_awake |= food.awake;
+                    self.awake_food_count += food.awake as usize;
                 }
             }
             if any_awake {
