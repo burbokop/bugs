@@ -15,7 +15,9 @@ It isn't fixed yet because eating and draining rely on the overlap.
 
 ### Performance problems found by profiling (December 2026)
 
-A `perf` profile of the application (circle preset save: 2017 bugs, 43 460 food items) found these costs outside the Kinematic feature, so they weren't fixed on its branch:
+`perf` profiles of the application (a circle preset save: 2017 bugs, 43 460 food items; a young nested rects world: 78 bugs, 16 890 food items) found these costs outside the Kinematic feature, so they weren't fixed on its branch:
 - **Brain: ~12% of the simulation thread** (the forward pass ~8%, `Brain::proceed_verbosely` ~4%). Every bug stores all activations of its net every step (`BrainLog`), but only the selected bug's are ever shown. Storing inputs and outputs and computing activations on demand in the UI would save part of it.
 - **Species clustering: ~5% of the samples on the efficiency cores** (`Signature::distance` from `ClusteringSpeciation::find_clusters` during reclustering).
+- **Nearest bug search: ~12% of the simulation thread** in a young nested rects world with only 78 bugs. It reads bug positions through `Rc<RefCell<Bug>>` (a pointer to a ~6 KB struct, mostly brain weights) and checks the borrow flag, so it is dominated by cache misses. Moving rarely used data (brain, chromosome, logs) out of `Bug`, or keeping compact position arrays per chunk ("Spatial search" in `spec.md`), would help.
+- **Drawing food: ~15% of the samples on the efficiency cores** (nested rects profile) in SDL_gfx `filledCircleColor`, drawing every visible food item as a filled circle pixel by pixel.
 - **Rendering: ~19% of the main thread's samples** in the GPU driver and SDL: the SDL canvas is uploaded into a new Slint image (`tex_sub_image_2d` via femtovg) every frame. See "Rendering performance" in `spec.md`.

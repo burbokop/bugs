@@ -798,7 +798,7 @@ impl<T> Bug<T> {
             mass,
             MOTION_RESPONSE_TIME,
             MAX_THRUST_PER_CROSS_SECTION * self.cross_section(),
-            dt,
+            &forward,
         );
         let thrust = if wanted_thrust != 0. {
             let (_, distance) = forward.apply_scalar(forward_v, wanted_thrust / forward_drag);
@@ -828,7 +828,7 @@ impl<T> Bug<T> {
             inertia,
             ROTATION_RESPONSE_TIME,
             Float::INFINITY,
-            dt,
+            &rotation,
         );
         let torque = if wanted_torque != 0. {
             let (_, turn) = rotation.apply_scalar(w0, wanted_torque / drag);
@@ -1072,6 +1072,7 @@ impl<T> Bug<T> {
             self.phenotype.vision_range,
             self.rotation(),
             self.vision_half_arc(),
+            self.phenotype.diet_mask,
             |food| self.can_eat(food),
         )
     }

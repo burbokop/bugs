@@ -367,8 +367,79 @@ fn iterate_bugs(c: &mut Criterion) {
     });
 }
 
+/// Food where 98.4% of the items are of a resource the bug doesn't eat, like acetate pellets in a
+/// young nested rects world (founders can't eat acetate): most chunks hold only inedible food.
+fn find_nearest_food_mostly_inedible(c: &mut Criterion) {
+    let mut rng: Pcg64 = Seeder::from(&[0xf7]).into_rng();
+    let food: Vec<FoodCreateInfo> = (0..16384)
+        .map(|_| FoodCreateInfo {
+            position: (
+                rng.random_range(-1000. ..1000.),
+                rng.random_range(-1000. ..1000.),
+            )
+                .into(),
+            resource: if rng.random_bool(0.016) {
+                Resource::Hydrocarbon
+            } else {
+                Resource::Acetate
+            },
+            amount: noneg_float(rng.random_range(0.1..1.)),
+            emitter: None,
+        })
+        .collect();
+    let mut chromosome = Chromosome::new_random(bugs_lib::genome::LEN, 1. ..1.01, &mut rng);
+    chromosome.genes[bugs_lib::genome::body::consumption(Resource::Acetate)] = -1.;
+    let environment = Environment::new(
+        FakeTime::default(),
+        food,
+        vec![],
+        vec![BugCreateInfo {
+            chromosome,
+            position: (0., 0.).into(),
+            rotation: Angle::from_radians(0.),
+        }],
+    );
+    let bug = environment.bugs().next().unwrap();
+    c.bench_function("find_nearest_food (mostly inedible)", |b| {
+        b.iter(|| black_box(bug.find_nearest_food_in_vision_arc(&environment)))
+    });
+}
+
+/// The physics pass alone, in the fixed world after warming up.
+fn physics_pass(c: &mut Criterion) {
+    let mut rng: Pcg64 = Seeder::from(&[0xfc]).into_rng();
+    let food = FoodCreateInfo::generate_vec(&mut rng, -400. ..400., -400. ..400., 0. ..1., 16384);
+    let bugs = BugCreateInfo::generate_vec(
+        &mut rng,
+        -1. ..1.,
+        -400. ..400.,
+        -400. ..400.,
+        0. ..(PI * 2.),
+        400,
+    );
+    let mut environment = Environment::new(StaticTimePoint::default(), food, vec![], bugs);
+    let mut warm_up: Pcg64 = Seeder::from(&[0xfa]).into_rng();
+    for _ in 0..150 {
+        environment.proceed(Duration::from_millis(1000 / 30), &mut warm_up);
+    }
+    let snapshot = serde_json::to_string(&environment).unwrap();
+    c.bench_function("physics pass x30 (fixed world)", |b| {
+        b.iter_batched_ref(
+            || serde_json::from_str::<Environment<StaticTimePoint>>(&snapshot).unwrap(),
+            |env| {
+                for _ in 0..30 {
+                    benchmark_internals::proceed_physics(env, 1. / 30.);
+                }
+            },
+            BatchSize::LargeInput,
+        )
+    });
+}
+
 criterion_group!(
     benches,
+    find_nearest_food_mostly_inedible,
+    physics_pass,
     find_nearest_food_giant,
     find_nearest_food_long_sight,
     iterate_bugs,

@@ -80,7 +80,8 @@ impl Relaxation {
 /// Force (or torque) driving one degree of freedom with `drag` and `inertia` from velocity `v0`
 /// towards `wanted`: the one keeping `wanted` against drag plus the one reaching it within
 /// `response` seconds, at most `max` in magnitude, and never so much that the velocity would
-/// pass `wanted` within a step of `dt` (long steps would oscillate otherwise).
+/// pass `wanted` within the step `relaxation` (rate `drag / inertia`) covers: long steps would
+/// oscillate otherwise.
 pub fn drive(
     v0: Float,
     wanted: Float,
@@ -88,10 +89,11 @@ pub fn drive(
     inertia: Float,
     response: Float,
     max: Float,
-    dt: Float,
+    relaxation: &Relaxation,
 ) -> Float {
     let mut force = drag * wanted + inertia * (wanted - v0) / response;
-    let reach = 1. - (-drag / inertia * dt).exp();
+    // the fraction of the way to the terminal velocity covered in the step
+    let reach = 1. - relaxation.decay;
     if reach > 0. {
         let limit = drag * (v0 + (wanted - v0) / reach);
         if (wanted >= v0 && force > limit) || (wanted < v0 && force < limit) {
