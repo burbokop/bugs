@@ -46,6 +46,9 @@ struct NewCommand {
     /// so it tends to merge
     #[arg(long, default_value_t = bugs_lib::physics::FOOD_ATTRACTION_RANGE)]
     food_attraction_range: f64,
+    /// How food attraction changes with distance within the range: inverse-square or constant
+    #[arg(long, default_value_t = bugs_lib::environment::AttractionFalloff::default())]
+    food_attraction_falloff: bugs_lib::environment::AttractionFalloff,
 }
 
 /// Loads simulation environment from json save file
@@ -88,6 +91,7 @@ fn main() {
                 .with_rules(Rules {
                     kleiber: command.kleiber,
                     food_attraction_range: command.food_attraction_range,
+                    food_attraction_falloff: command.food_attraction_falloff,
                 }),
                 command.timeout,
                 command.check_memory_usage,

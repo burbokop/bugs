@@ -7,7 +7,7 @@
 
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
-use super::{Environment, Food};
+use super::{AttractionFalloff, Environment, Food};
 use crate::{
     bug::{Bug, DrainLink},
     chunk::{Index, RawChunkIndex},
@@ -596,10 +596,16 @@ impl<T> Environment<T> {
             // a small pull towards each other, so close items are likely to merge
             let n = delta.normalized_or(fallback_normal(food_key(food_a.id), food_key(food_b.id)));
             let (ma, mb) = (food_a.mass, food_b.mass);
-            // equal and opposite forces proportional to the lighter mass, falling off with the
-            // inverse square of the distance between the centers (full strength at contact)
-            let contact = (ra + rb) / (ra + rb + gap);
-            let force = physics::FOOD_ATTRACTION * contact * contact * ma.min(mb) * dt;
+            // equal and opposite forces proportional to the lighter mass, full strength at
+            // contact
+            let falloff = match self.rules.food_attraction_falloff {
+                AttractionFalloff::InverseSquare => {
+                    let contact = (ra + rb) / (ra + rb + gap);
+                    contact * contact
+                }
+                AttractionFalloff::Constant => 1.,
+            };
+            let force = physics::FOOD_ATTRACTION * falloff * ma.min(mb) * dt;
             self.apply(movers, a, V2::ZERO, n * (force / ma), woken);
             self.apply(movers, b, V2::ZERO, -(n * (force / mb)), woken);
         }

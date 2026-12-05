@@ -251,6 +251,9 @@ struct NewCommand {
     /// so it tends to merge
     #[arg(long, default_value_t = bugs_lib::physics::FOOD_ATTRACTION_RANGE)]
     food_attraction_range: f64,
+    /// How food attraction changes with distance within the range: inverse-square or constant
+    #[arg(long, default_value_t = bugs_lib::environment::AttractionFalloff::default())]
+    food_attraction_falloff: bugs_lib::environment::AttractionFalloff,
 }
 
 /// Loads simulation environment from json save file
@@ -272,6 +275,7 @@ pub fn main() -> Result<(), PlatformError> {
             let rules = Rules {
                 kleiber: command.kleiber,
                 food_attraction_range: command.food_attraction_range,
+                food_attraction_falloff: command.food_attraction_falloff,
             };
             (
                 save_path,
@@ -719,6 +723,12 @@ pub fn main() -> Result<(), PlatformError> {
                     awake_food_count: state.environment.awake_food_count() as i32,
                     kleiber: state.environment.rules().kleiber,
                     food_attraction_range: state.environment.rules().food_attraction_range as f32,
+                    food_attraction_falloff: state
+                        .environment
+                        .rules()
+                        .food_attraction_falloff
+                        .to_string()
+                        .into(),
                 });
                 window.set_fps(frame_meter.rate(now) as f32);
                 window.set_tps(state.tick_meter.rate(now) as f32);

@@ -64,6 +64,7 @@ export struct EnvInfo {
     awake-food-count: int,
     kleiber: bool,
     food-attraction-range: float,
+    food-attraction-falloff: string,
 }
 
 /// A bar or connector of a phylogenetic tree, in coordinates relative to the tree area (0..1).
@@ -488,7 +489,7 @@ export component MainWindow inherits Window {
 
             Text {
                 font-size: FontSizes.body;
-                text: "rules: Kleiber's law \{root.env-info.kleiber ? "on" : "off"}, food attraction range \{(root.env-info.food-attraction-range * 100).round() / 100}";
+                text: "rules: Kleiber's law \{root.env-info.kleiber ? "on" : "off"}, food attraction range \{(root.env-info.food-attraction-range * 100).round() / 100} (\{root.env-info.food-attraction-falloff})";
                 wrap: word-wrap;
             }
 
