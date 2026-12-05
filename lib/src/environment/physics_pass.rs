@@ -202,15 +202,18 @@ impl<T> Environment<T> {
             }
         }
 
-        // slow food falls asleep, unless it was touched: it may now overlap other sleeping food
+        // slow food falls asleep, unless it was touched: it may now overlap other sleeping food,
+        // or it is being pulled and gathers speed over several steps
         for key in food_chunks {
             let mut any_awake = false;
             if let Some(items) = self.food.chunk_mut(key) {
                 for food in items.iter_mut().filter(|f| f.awake) {
                     let touched = std::mem::take(&mut food.touched);
-                    if food.velocity.len_sqr() < physics::SLEEP_SPEED * physics::SLEEP_SPEED {
+                    if !touched
+                        && food.velocity.len_sqr() < physics::SLEEP_SPEED * physics::SLEEP_SPEED
+                    {
                         food.velocity = V2::ZERO;
-                        food.awake = touched;
+                        food.awake = false;
                     }
                     any_awake |= food.awake;
                 }
@@ -534,8 +537,10 @@ impl<T> Environment<T> {
                 food_key(self.food[fb].id),
             ));
             let (ma, mb) = (self.food[fa].mass(), self.food[fb].mass());
-            // equal and opposite forces proportional to the lighter mass
-            let force = physics::FOOD_ATTRACTION * ma.min(mb) * dt;
+            // equal and opposite forces proportional to the lighter mass, falling off with the
+            // inverse square of the distance between the centers (full strength at contact)
+            let contact = (ra + rb) / (ra + rb + gap);
+            let force = physics::FOOD_ATTRACTION * contact * contact * ma.min(mb) * dt;
             self.apply(movers, a, V2::ZERO, n * (force / ma), woken);
             self.apply(movers, b, V2::ZERO, -(n * (force / mb)), woken);
         }
