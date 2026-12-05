@@ -262,7 +262,7 @@ pub struct Rules {
     /// `bug::physiology::KLEIBER_EXPONENT`): per unit of tissue small bugs live faster.
     #[serde(default)]
     pub kleiber: bool,
-    /// Food of the same resource closer than this fraction of the smaller radius attracts, so
+    /// Food of the same resource closer than this fraction of the average radius attracts, so
     /// it tends to merge (see [`physics::FOOD_ATTRACTION_RANGE`], the default). Attraction acts
     /// when one of the items is awake (just placed, moving or touched): every item is checked
     /// against its neighbours when placed, but two items resting before they were within range
@@ -1456,6 +1456,35 @@ mod tests {
         let rules: Rules = serde_json::from_str("{}").unwrap();
         assert_eq!(rules, Rules::default());
         assert_eq!(rules.food_attraction_range, physics::FOOD_ATTRACTION_RANGE);
+    }
+
+    #[test]
+    fn a_crumb_is_drawn_into_a_resting_blob() {
+        use Resource::*;
+        // radii ~28.2 and ~2.8: the gap of 1 is beyond 0.1 of the smaller radius, within 0.1 of
+        // the average one
+        let (big, small) = (
+            food_radius(noneg_float(100.)).unwrap(),
+            food_radius(noneg_float(1.)).unwrap(),
+        );
+        // the blob just left of a chunk border (x = 0), so only the widened search finds it
+        let mut env = food_env(vec![(-0.5, 10., Acetate, 100., None)]);
+        let mut rng = Pcg64::seed_from_u64(0);
+        for _ in 0..10 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        assert!(env.food().all(|f| !f.is_awake()), "the blob rests");
+        env.place_food(FoodCreateInfo {
+            position: (-0.5 + big + small + 1., 10.).into(),
+            resource: Acetate,
+            amount: noneg_float(1.),
+            emitter: None,
+        });
+        for _ in 0..300 {
+            env.proceed(Duration::from_millis(1000 / 30), &mut rng);
+        }
+        assert_eq!(env.food().count(), 1);
+        assert_eq!(env.food().next().unwrap().amount(), noneg_float(101.));
     }
 
     #[test]
