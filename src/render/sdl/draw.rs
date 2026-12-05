@@ -54,10 +54,11 @@ pub(crate) fn draw_circle_outline(
 
     // Segments short enough that the outline deviates from the true circle by under a pixel
     // (sagitta r * (1 - cos(pi / n)) < 0.5), capped for very large circles.
-    let segments =
-        ((std::f64::consts::PI / (1. - 0.5 / radius).acos()).ceil() as usize).clamp(64, 8192);
+    let segments = ((bugs_lib::utils::float_consts::PI / (1. - 0.5 / radius).acos()).ceil()
+        as usize)
+        .clamp(64, 8192);
     let point = |k: usize| {
-        let a = k as Float / segments as Float * std::f64::consts::TAU;
+        let a = k as Float / segments as Float * bugs_lib::utils::float_consts::TAU;
         (center.0 + radius * a.cos(), center.1 + radius * a.sin())
     };
     let mut previous = point(0);

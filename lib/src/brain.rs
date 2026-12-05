@@ -1,3 +1,4 @@
+use crate::utils::float_consts::PI;
 use crate::{
     color::Color,
     math::{self, clamp_into_range, noneg_float, Angle, DeltaAngle, NoNeg},
@@ -5,8 +6,7 @@ use crate::{
     shape::{BodyShape, Decoration},
     utils::{Float, RequiredToBeInRange as _},
 };
-use simple_neural_net::{normalizers, Arr, Layer as _, Perceptron, PerceptronLayer};
-use std::f64::consts::PI;
+use simple_neural_net::{Arr, Layer as _, Perceptron, PerceptronLayer};
 
 // Must match `INPUT_SIZE`, `HIDDEN_SIZE` and `OUTPUT_SIZE` (the macro needs literals).
 simple_neural_net::compose_layers!(Net, 29, 16, 16);
@@ -252,6 +252,12 @@ fn fraction(part: NoNeg<Float>, whole: NoNeg<Float>) -> Float {
     }
 }
 
+/// Activation function: like a sigmoid from -1 to 1, without an exponent.
+#[inline(always)]
+fn fast_fake_sigmoid(x: Float) -> Float {
+    x / (1. + x.abs())
+}
+
 fn rectify(activation: Float) -> NoNeg<Float> {
     NoNeg::wrap(activation.max(0.)).unwrap()
 }
@@ -442,22 +448,18 @@ impl Brain {
     }
 
     pub(crate) fn proceed(&self, input: Input) -> Output {
-        self.net
-            .proceed(&input.into(), normalizers::fast_fake_sigmoid)
-            .into()
+        self.net.proceed(&input.into(), fast_fake_sigmoid).into()
     }
 
     /// Raw output activations for an already encoded input vector.
     pub(crate) fn proceed_raw(&self, input: &[Float; INPUT_SIZE]) -> [Float; OUTPUT_SIZE] {
-        let out = self.net.proceed(input, normalizers::fast_fake_sigmoid);
+        let out = self.net.proceed(input, fast_fake_sigmoid);
         std::array::from_fn(|i| out[i])
     }
 
     pub(crate) fn proceed_verbosely(&self, input: Input) -> VerboseOutput {
         let i = input.into();
-        let (r0, r1) = self
-            .net
-            .proceed_verbosely(&i, normalizers::fast_fake_sigmoid);
+        let (r0, r1) = self.net.proceed_verbosely(&i, fast_fake_sigmoid);
         VerboseOutput {
             output: r1.clone().into(),
             activations: (i, *r0, *r1),

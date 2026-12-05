@@ -219,7 +219,7 @@ impl RoundedPolygon {
             let steps = arc_segments.max(2) * 4;
             return (0..steps)
                 .map(|i| {
-                    let a = std::f64::consts::TAU * i as Float / steps as Float;
+                    let a = crate::utils::float_consts::TAU * i as Float / steps as Float;
                     vs[0] + V2::new(a.cos(), a.sin()) * self.radius
                 })
                 .collect();
@@ -234,7 +234,7 @@ impl RoundedPolygon {
             let a0 = n0.y.atan2(n0.x);
             let mut a1 = n1.y.atan2(n1.x);
             if a1 < a0 {
-                a1 += std::f64::consts::TAU;
+                a1 += crate::utils::float_consts::TAU;
             }
             for k in 0..=arc_segments {
                 let a = a0 + (a1 - a0) * k as Float / arc_segments as Float;
@@ -278,7 +278,7 @@ impl BodyShape {
     /// capsule has a round cross-section, pointed bodies taper in depth too.
     pub const fn fullness(self) -> Float {
         match self {
-            BodyShape::Capsule | BodyShape::PointyCapsule => std::f64::consts::FRAC_PI_4,
+            BodyShape::Capsule | BodyShape::PointyCapsule => crate::utils::float_consts::FRAC_PI_4,
             BodyShape::RoundedRect => 1.,
             BodyShape::Hexagon => 0.75,
             BodyShape::Diamond => 2. / 3.,
@@ -840,7 +840,7 @@ mod tests {
         );
         // a circle of radius 1: area π, r²/2
         let g = BodyGeometry::new(BodyShape::Capsule, 1.);
-        assert_abs_diff_eq!(g.area, std::f64::consts::PI, epsilon = 1e-2);
+        assert_abs_diff_eq!(g.area, crate::utils::float_consts::PI, epsilon = 1e-2);
         assert_abs_diff_eq!(g.gyration_radius_sqr, 0.5, epsilon = 1e-2);
     }
 
@@ -884,8 +884,8 @@ mod tests {
         assert_eq!(outline.len(), 4 * 5);
         for p in outline {
             let s = point_separation(&shape.with_radius(0.), p, X);
-            assert_abs_diff_eq!(s.core_distance, 0.5, epsilon = 1e-9);
-            assert!(p.len() <= shape.bounding_radius() + 1e-9);
+            assert_abs_diff_eq!(s.core_distance, 0.5, epsilon = 1e-5);
+            assert!(p.len() <= shape.bounding_radius() + 1e-5);
         }
     }
 }

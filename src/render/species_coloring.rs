@@ -122,7 +122,7 @@ impl SpeciesColoring {
             .filter_map(|(id, signatures)| Some((id, Signature::mean(signatures)?)))
             .collect();
 
-        let distances: HashMap<SpeciesId, f64> = centroids
+        let distances: HashMap<SpeciesId, bugs_lib::utils::Float> = centroids
             .iter()
             .map(|(id, c)| {
                 let d = if Some(*id) == reference_id {
@@ -133,7 +133,10 @@ impl SpeciesColoring {
                 (*id, d)
             })
             .collect();
-        let max = distances.values().copied().fold(0., f64::max);
+        let max = distances
+            .values()
+            .copied()
+            .fold(0., bugs_lib::utils::Float::max);
 
         let colors = distances
             .into_iter()
@@ -164,7 +167,7 @@ impl SpeciesColoring {
     }
 }
 
-fn gradient(t: f64) -> Color {
+fn gradient(t: bugs_lib::utils::Float) -> Color {
     let t = t.clamp(0., 1.);
     Color {
         a: 1.,

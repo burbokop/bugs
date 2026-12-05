@@ -7,7 +7,9 @@ use std::{
     time::Duration,
 };
 
-pub type Float = f64;
+pub type Float = f32;
+/// Mathematical constants of [`Float`].
+pub use std::f32::consts as float_consts;
 
 pub(crate) fn normalize<const SIZE: usize>(v: [Float; SIZE]) -> [Float; SIZE] {
     let max = v.iter().cloned().reduce(Float::max).unwrap();
@@ -70,8 +72,8 @@ pub(crate) trait RequiredToBeInRange: Sized {
     ) -> Result<Self, RequiredToBeInRangeError<Self, R>>;
 }
 
-impl RequiredToBeInRange for f64 {
-    type RangeItem = f64;
+impl RequiredToBeInRange for Float {
+    type RangeItem = Float;
     fn required_to_be_in_range<R: RangeBounds<Self::RangeItem>>(
         self,
         range: R,

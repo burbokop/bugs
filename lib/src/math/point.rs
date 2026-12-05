@@ -58,6 +58,10 @@ impl<T> Point<T> {
 }
 
 impl Point<f32> {
+    pub fn as_f32(self) -> Point<f32> {
+        self
+    }
+
     pub fn as_f64(self) -> Point<f64> {
         Point {
             x: self.x as f64,

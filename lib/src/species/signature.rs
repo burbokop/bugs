@@ -147,7 +147,7 @@ impl Signature {
                 sums[i] += s.values[i];
             }
             for (k, (sin, cos)) in color_sin_cos.iter_mut().enumerate() {
-                let angle = s.values[color_start + k] * std::f64::consts::TAU;
+                let angle = s.values[color_start + k] * crate::utils::float_consts::TAU;
                 *sin += angle.sin();
                 *cos += angle.cos();
             }
@@ -160,8 +160,8 @@ impl Signature {
             *v /= count as Float;
         }
         for (k, (sin, cos)) in color_sin_cos.iter().enumerate() {
-            sums[color_start + k] =
-                sin.atan2(*cos).rem_euclid(std::f64::consts::TAU) / std::f64::consts::TAU;
+            sums[color_start + k] = sin.atan2(*cos).rem_euclid(crate::utils::float_consts::TAU)
+                / crate::utils::float_consts::TAU;
         }
         Some(Self { values: sums })
     }
@@ -199,9 +199,9 @@ mod tests {
     #[test]
     fn mean_is_linear_for_behaviour_and_circular_for_color() {
         let mean = Signature::mean([&signature(0.2, 0.95), &signature(0.4, 0.05)]).unwrap();
-        assert!((mean.values[0] - 0.3).abs() < 1e-9);
+        assert!((mean.values[0] - 0.3).abs() < 1e-6);
         let color = mean.values[SIGNATURE_LEN - 1];
-        assert!(color < 1e-9 || color > 1. - 1e-9, "{color}");
+        assert!(color < 1e-6 || color > 1. - 1e-6, "{color}");
         assert!(Signature::mean([]).is_none());
     }
 }

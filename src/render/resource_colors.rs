@@ -2,6 +2,7 @@ use bugs_lib::{
     bug::Bug,
     color::Color,
     resources::{Resource, ResourceMap},
+    utils::Float,
 };
 
 /// Color used for a resource everywhere in the UI.
@@ -29,13 +30,13 @@ pub(crate) fn diet<T>(bug: &Bug<T>) -> ResourceMap {
 
 /// Colors of the resources in `diet` (see [`diet`]) with their shares (summing to 1), in
 /// resource order. A single gray part for an empty diet.
-pub(crate) fn diet_parts(diet: &ResourceMap) -> Vec<(Color, f64)> {
+pub(crate) fn diet_parts(diet: &ResourceMap) -> Vec<(Color, Float)> {
     let total = diet.total().unwrap();
     let color = |(r, g, b): (u8, u8, u8)| Color {
         a: 1.,
-        r: r as f64 / 255.,
-        g: g as f64 / 255.,
-        b: b as f64 / 255.,
+        r: r as Float / 255.,
+        g: g as Float / 255.,
+        b: b as Float / 255.,
     };
     if total <= 0. {
         return vec![(color(NO_DIET_RGB), 1.)];
@@ -48,8 +49,8 @@ pub(crate) fn diet_parts(diet: &ResourceMap) -> Vec<(Color, f64)> {
 
 /// Splits `cells` between parts proportionally to their shares (largest remainder method).
 /// Returns the part index of each cell.
-pub(crate) fn allocate_cells(shares: &[f64], cells: usize) -> Vec<usize> {
-    let exact: Vec<f64> = shares.iter().map(|s| s * cells as f64).collect();
+pub(crate) fn allocate_cells(shares: &[Float], cells: usize) -> Vec<usize> {
+    let exact: Vec<Float> = shares.iter().map(|s| s * cells as Float).collect();
     let mut counts: Vec<usize> = exact.iter().map(|x| x.floor() as usize).collect();
     let mut by_remainder: Vec<usize> = (0..shares.len()).collect();
     by_remainder.sort_by(|a, b| {
@@ -76,9 +77,9 @@ pub(crate) fn composition_rgb(resources: &ResourceMap) -> Option<(u8, u8, u8)> {
     for (r, amount) in resources.iter() {
         let w = amount.unwrap() / total;
         let (cr, cg, cb) = resource_rgb(r);
-        rgb.0 += cr as f64 * w;
-        rgb.1 += cg as f64 * w;
-        rgb.2 += cb as f64 * w;
+        rgb.0 += cr as Float * w;
+        rgb.1 += cg as Float * w;
+        rgb.2 += cb as Float * w;
     }
     Some((rgb.0 as u8, rgb.1 as u8, rgb.2 as u8))
 }

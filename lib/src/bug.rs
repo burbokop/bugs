@@ -1,6 +1,7 @@
+use crate::utils::float_consts::PI;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::{cell::Ref, f64::consts::PI, time::Duration};
+use std::{cell::Ref, time::Duration};
 
 use chromosome::Chromosome;
 use rand::Rng;
@@ -312,7 +313,7 @@ impl Phenotype {
         let ability = |i: usize| NoNeg::wrap(genes[i].max(0.)).unwrap();
 
         let max_age = Duration::from_secs_f64(
-            genes[body::MAX_AGE].abs() * genes[body::SIZE].abs() * 60. * 60. * 24.,
+            (genes[body::MAX_AGE].abs() * genes[body::SIZE].abs() * 60. * 60. * 24.) as f64,
         );
         static VISION_RANGE_MUL: NoNeg<Float> = noneg_float(100.);
         static VISION_ARC_MUL: NoNeg<Float> = noneg_float(0.1);
@@ -335,7 +336,8 @@ impl Phenotype {
 
         let newborn_growth = g(body::NEWBORN_SIZE) * NEWBORN_GROWTH_PER_GENE;
         let body_shape = BodyShape::ALL[argmax(&genes[body::SHAPE])];
-        let aspect = 2f64.powf(genes[body::ASPECT].clamp(-MAX_ASPECT_GENE, MAX_ASPECT_GENE));
+        let aspect =
+            (2. as Float).powf(genes[body::ASPECT].clamp(-MAX_ASPECT_GENE, MAX_ASPECT_GENE));
 
         Self {
             max_age,
@@ -398,7 +400,7 @@ impl GeneticFeatures {
             &brain,
             Traits {
                 size: phenotype.max_growth.unwrap(),
-                max_age_secs: phenotype.max_age.as_secs_f64(),
+                max_age_secs: phenotype.max_age.as_secs_f64() as Float,
                 baby_charge_capacity_per_size: phenotype.embryo_growth_per_size.unwrap(),
                 vision_range: phenotype.vision_range.unwrap(),
                 consumption: phenotype.consumption.map(|x| x.unwrap()),
@@ -993,7 +995,7 @@ impl<T> Bug<T> {
     {
         NoNeg::wrap(
             now.duration_since(&self.birth_instant)
-                .div_duration_f64(self.phenotype.max_age),
+                .div_duration_f64(self.phenotype.max_age) as Float,
         )
         .unwrap()
     }
@@ -1290,7 +1292,7 @@ impl<T> Bug<T> {
     ) where
         T: TimePoint + Clone,
     {
-        let t = NoNeg::wrap(dt.as_secs_f64()).unwrap();
+        let t = NoNeg::wrap(dt.as_secs_f64() as Float).unwrap();
         // Amounts in `log` are per step until converted into per second rates at the end
         let mut log = ReactorLog {
             intake: std::mem::take(&mut self.intake),
@@ -1525,7 +1527,7 @@ impl<T> Bug<T> {
 
         /* per step amounts into per second rates */
         {
-            let s = dt.as_secs_f64();
+            let s = dt.as_secs_f64() as Float;
             let per_second = noneg_float(1. / s);
             log.recipe_units = log.recipe_units.map(|x| x / s);
             log.intake = log.intake.scaled(per_second);
@@ -1702,10 +1704,10 @@ mod tests {
             },
         );
         bug.reabsorb_embryo(noneg_float(100.));
-        assert!(bug.resources().total().unwrap() <= capacity.unwrap() + 1e-9);
+        assert!(bug.resources().total().unwrap() <= capacity.unwrap() + 1e-5);
         let left = bug.embryo().unwrap().body().total().unwrap();
         assert!(
-            (left - 1.).abs() < 1e-9,
+            (left - 1.).abs() < 1e-5,
             "what doesn't fit stays in the embryo: {left}"
         );
 

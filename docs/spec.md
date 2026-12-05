@@ -18,6 +18,13 @@ Performance work follows these steps:
 4. **Benchmarks first.** For every bottleneck to fix, a criterion benchmark is written (`lib/benches`) which measures it, and a baseline is saved before the fix (`cargo bench -p bugs-lib --bench bug_benchmark -- --save-baseline <name>`).
 5. **Fix**, and compare with the baseline (`-- --baseline <name>`).
 
+Whole simulation steps of a big world are measured with the headless simulator, which runs a number of steps from a save and prints the average step time (pinned to a performance core, see `lib/benches`):
+```bash
+cargo build --release -p bugs-simulator
+taskset -c 2 target/release/bugs-simulator load target/profiling/save.json --check-memory-usage false --steps 1000
+```
+`Float` is `f32` since December 2026: the 3 579 bug world went from 6.92 to 5.51 ms per step.
+
 # Features
 
 Legend:

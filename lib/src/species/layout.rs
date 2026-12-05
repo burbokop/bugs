@@ -75,7 +75,7 @@ impl<T: TimePoint> SpeciesRegistry<T> {
                 .push(id);
         }
 
-        let secs = |t: &T| t.duration_since(creation_time).as_secs_f64();
+        let secs = |t: &T| t.duration_since(creation_time).as_secs_f64() as Float;
         let mut nodes = Vec::with_capacity(shown.len());
         let mut stack: Vec<(SpeciesId, Option<usize>)> = children
             .get(&None)

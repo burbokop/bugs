@@ -1,4 +1,5 @@
-use std::{f64::consts::PI, time::Duration};
+use crate::utils::float_consts::PI;
+use std::time::Duration;
 
 use crate::{
     environment::{EnvironmentRequest, FoodCreateInfo},

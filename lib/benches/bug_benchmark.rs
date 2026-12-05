@@ -1,5 +1,5 @@
+use bugs_lib::utils::float_consts::PI;
 use std::{
-    f64::consts::PI,
     hint::black_box,
     ops::AddAssign,
     time::{Duration, SystemTime},
@@ -226,7 +226,7 @@ fn brain_forward(c: &mut Criterion) {
         }],
     );
     let bug = environment.bugs().next().unwrap();
-    let input: [f64; bugs_lib::brain::INPUT_SIZE] =
+    let input: [bugs_lib::utils::Float; bugs_lib::brain::INPUT_SIZE] =
         std::array::from_fn(|_| rng.random_range(-1. ..1.));
     c.bench_function("brain_forward", |b| {
         b.iter(|| black_box(benchmark_internals::brain_forward(&bug, black_box(&input))))

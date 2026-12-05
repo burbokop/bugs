@@ -663,7 +663,7 @@ impl SdlReactorRenderer {
         let hovered = hover.map(|p| transform.inverse(p));
         if let Some(embryo) = bug.embryo() {
             if hovered.is_some_and(|p| distance(p, EMBRYO_POSITION) <= NODE_RADIUS + 4.) {
-                let twins = embryo.twins() as f64;
+                let twins = embryo.twins() as bugs_lib::utils::Float;
                 let body = embryo.body();
                 let mut lines = vec![
                     (
