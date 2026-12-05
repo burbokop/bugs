@@ -35,14 +35,9 @@ impl<T> Angle<T> {
 
     pub fn degrees(self) -> T
     where
-        T: Pi
-            + Two
-            + Mul<Output = T>
-            + Mul<f64, Output = T>
-            + Div<Output = T>
-            + RemEuclid<Output = T>,
+        T: Pi + Two + Mul<Output = T> + From<u8> + Div<Output = T> + RemEuclid<Output = T>,
     {
-        normalize_radians(self.0) / T::pi() * 180.
+        normalize_radians(self.0) / T::pi() * T::from(180)
     }
 
     pub fn cos(self) -> <T as Cos>::Output
@@ -140,14 +135,9 @@ impl<T> DeltaAngle<T> {
 
     pub fn degrees(self) -> T
     where
-        T: Pi
-            + Two
-            + Mul<Output = T>
-            + Mul<f64, Output = T>
-            + Div<Output = T>
-            + RemTruncated<Output = T>,
+        T: Pi + Two + Mul<Output = T> + From<u8> + Div<Output = T> + RemTruncated<Output = T>,
     {
-        normalize_delta_radians(self.value) / T::pi() * 180.
+        normalize_delta_radians(self.value) / T::pi() * T::from(180)
     }
 }
 

@@ -1,5 +1,5 @@
+use bugs_lib::utils::float_consts::PI;
 use std::{
-    f64::consts::PI,
     hint::black_box,
     ops::AddAssign,
     time::{Duration, SystemTime},
@@ -226,11 +226,26 @@ fn brain_forward(c: &mut Criterion) {
         }],
     );
     let bug = environment.bugs().next().unwrap();
-    let input: [f64; bugs_lib::brain::INPUT_SIZE] =
+    let input: [bugs_lib::utils::Float; bugs_lib::brain::INPUT_SIZE] =
         std::array::from_fn(|_| rng.random_range(-1. ..1.));
     c.bench_function("brain_forward", |b| {
         b.iter(|| black_box(benchmark_internals::brain_forward(&bug, black_box(&input))))
     });
+}
+
+/// The nearest food and nearest bug searches of every bug of an evolved world, as in a step
+/// (the dedicated search benchmarks above use much denser, artificial layouts).
+fn nearest_searches_world(c: &mut Criterion) {
+    let mut env = env_presets::less_food_further_from_center(StaticTimePoint::default(), [7; 32]);
+    // ~20 simulated minutes (as in `environment_step`): ~190 bugs, lots of food
+    for _ in 0..(30 * 60 * 20) {
+        env.proceed(Duration::from_millis(1000 / 30));
+    }
+    let bugs = env.bugs_count();
+    c.bench_function(
+        &format!("nearest searches of all bugs ({bugs} bugs)"),
+        |b| b.iter(|| black_box(benchmark_internals::nearest_searches_of_all_bugs(&env))),
+    );
 }
 
 /// Whole simulation steps of a world with a mid sized population. Every measurement starts from
@@ -593,6 +608,7 @@ criterion_group!(
     find_nearest_bug,
     brain_forward,
     environment_step,
+    nearest_searches_world,
 );
 criterion_main!(benches);
 
@@ -659,3 +675,25 @@ criterion_main!(benches);
 // (the benchmark world changed with pellet size and the growth floor: 125 bugs)
 // find_nearest_bug (big)               [94.3 µs]   (before: 96.9 µs)
 // environment 30 steps (125 bugs)      [5.15 ms]   (before: 5.38 ms)
+
+// #10 Float is f32, brain log on demand, simple_neural_net with input-major weights (67f3ffd),
+// pinned to a P core
+// brain_forward                        [28.8 ns]   (before the input-major weights: 75.3 ns, f32)
+// whole steps of the 3 579 bug world (bugs-simulator load --steps 1000):
+//   f64 6.20 ms -> f32 4.85 ms -> brain log on demand 4.72 ms -> input-major weights 4.65 ms
+//   (brains of a big world are mostly out of cache, so the faster arithmetic gains little there)
+
+// #11 nearest searches: StoredBug position copies, cheaper chunk traversal (distance test, ring
+// keys by index, occupied bits in reach), vision arc test with vectors, pinned to a P core
+// find_nearest_bug (big)               [1.80 µs]   (before: 9.14 µs)
+// nearest searches of all bugs         [39.0 µs]   (before: 70.8 µs; 35.6 µs after the ring keys:
+//   this world's ranges cover few chunks, so the occupied bits and the lazy cone cost a little)
+// whole steps (bugs-simulator load --steps N):
+//   3 579 bug world (1000 steps)  4.67 ms -> 3.94 ms
+//   3 day world (5000 steps)      1.469 ms -> 1.083 ms (runs differ since the arc test)
+
+// #12 giant items (two merged food blobs of radius 554 and 164 in the 3 day world, all other
+// food <= 16) searched on their own instead of widening every search and area query
+// whole steps (bugs-simulator load --steps N), identical results:
+//   3 day world (5000 steps)      1.070 ms -> 1.002 ms (searches) -> 0.906 ms (area queries)
+//   3 579 bug world (1000 steps)  unchanged (largest food radius 56, no giants)

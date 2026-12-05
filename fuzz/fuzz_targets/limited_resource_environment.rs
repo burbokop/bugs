@@ -1,7 +1,7 @@
 #![no_main]
 
+use bugs_lib::utils::float_consts::PI;
 use std::{
-    f64::consts::PI,
     ops::AddAssign,
     time::{Duration, Instant, SystemTime},
 };

@@ -128,9 +128,9 @@ mod tests {
             v2 = nv;
             d2 += d;
         }
-        assert_abs_diff_eq!(v1.x, v2.x, epsilon = 1e-12);
-        assert_abs_diff_eq!(d1.x, d2.x, epsilon = 1e-12);
-        assert_abs_diff_eq!(d1.y, d2.y, epsilon = 1e-12);
+        assert_abs_diff_eq!(v1.x, v2.x, epsilon = 1e-5);
+        assert_abs_diff_eq!(d1.x, d2.x, epsilon = 1e-5);
+        assert_abs_diff_eq!(d1.y, d2.y, epsilon = 1e-5);
         // a huge rate is stable: the target is reached immediately
         let (v, _) = relax(V2::new(100., 0.), V2::new(1., 0.), 1e6, 0.1);
         assert_abs_diff_eq!(v.x, 1.);

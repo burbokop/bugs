@@ -1,6 +1,7 @@
+use crate::utils::float_consts::PI;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::{cell::Ref, f64::consts::PI, time::Duration};
+use std::{cell::Ref, time::Duration};
 
 use chromosome::Chromosome;
 use rand::Rng;
@@ -312,7 +313,7 @@ impl Phenotype {
         let ability = |i: usize| NoNeg::wrap(genes[i].max(0.)).unwrap();
 
         let max_age = Duration::from_secs_f64(
-            genes[body::MAX_AGE].abs() * genes[body::SIZE].abs() * 60. * 60. * 24.,
+            (genes[body::MAX_AGE].abs() * genes[body::SIZE].abs() * 60. * 60. * 24.) as f64,
         );
         static VISION_RANGE_MUL: NoNeg<Float> = noneg_float(100.);
         static VISION_ARC_MUL: NoNeg<Float> = noneg_float(0.1);
@@ -335,7 +336,8 @@ impl Phenotype {
 
         let newborn_growth = g(body::NEWBORN_SIZE) * NEWBORN_GROWTH_PER_GENE;
         let body_shape = BodyShape::ALL[argmax(&genes[body::SHAPE])];
-        let aspect = 2f64.powf(genes[body::ASPECT].clamp(-MAX_ASPECT_GENE, MAX_ASPECT_GENE));
+        let aspect =
+            (2. as Float).powf(genes[body::ASPECT].clamp(-MAX_ASPECT_GENE, MAX_ASPECT_GENE));
 
         Self {
             max_age,
@@ -398,7 +400,7 @@ impl GeneticFeatures {
             &brain,
             Traits {
                 size: phenotype.max_growth.unwrap(),
-                max_age_secs: phenotype.max_age.as_secs_f64(),
+                max_age_secs: phenotype.max_age.as_secs_f64() as Float,
                 baby_charge_capacity_per_size: phenotype.embryo_growth_per_size.unwrap(),
                 vision_range: phenotype.vision_range.unwrap(),
                 consumption: phenotype.consumption.map(|x| x.unwrap()),
@@ -431,8 +433,11 @@ pub struct Bug<T> {
     brain: Box<Brain>,
     #[serde(skip)]
     phenotype: Phenotype,
+    /// Input of the last brain step. The rest of the brain log (output and activations) is
+    /// computed from it on demand (see [`Bug::last_brain_log`]): only the selected bug's is
+    /// ever shown, so storing it for every bug every step would be wasted work.
     #[serde(skip)]
-    last_brain_log: Option<Box<BrainLog>>,
+    last_brain_input: Option<Box<brain::Input>>,
     #[serde(skip)]
     last_reactor_log: ReactorLog,
     position: Point<Float>,
@@ -577,7 +582,7 @@ impl<T> Bug<T> {
             signature: features.signature,
             brain: Box::new(features.brain),
             phenotype: features.phenotype,
-            last_brain_log: None,
+            last_brain_input: None,
             last_reactor_log: Default::default(),
             position,
             rotation,
@@ -644,8 +649,19 @@ impl<T> Bug<T> {
         &self.brain
     }
 
-    pub fn last_brain_log(&self) -> Option<&BrainLog> {
-        self.last_brain_log.as_deref()
+    /// Brain log of the last step, recomputed from its input (a forward pass of the brain).
+    pub fn last_brain_log(&self) -> Option<BrainLog> {
+        self.last_brain_input.as_deref().map(|input| {
+            let VerboseOutput {
+                output,
+                activations,
+            } = self.brain.proceed_verbosely(input);
+            BrainLog {
+                input: input.clone(),
+                output,
+                activations,
+            }
+        })
     }
 
     pub fn last_reactor_log(&self) -> &ReactorLog {
@@ -976,9 +992,9 @@ impl<T> Bug<T> {
             return None;
         }
         let expel = self
-            .last_brain_log
-            .as_ref()
-            .map(|log| log.output.expel_rate)
+            .last_brain_input
+            .as_deref()
+            .map(|input| self.brain.proceed(input).expel_rate)
             .unwrap_or(noneg_float(0.));
         Some(self.capacity() * effective_waste_threshold(gene, expel))
     }
@@ -993,7 +1009,7 @@ impl<T> Bug<T> {
     {
         NoNeg::wrap(
             now.duration_since(&self.birth_instant)
-                .div_duration_f64(self.phenotype.max_age),
+                .div_duration_f64(self.phenotype.max_age) as Float,
         )
         .unwrap()
     }
@@ -1290,7 +1306,7 @@ impl<T> Bug<T> {
     ) where
         T: TimePoint + Clone,
     {
-        let t = NoNeg::wrap(dt.as_secs_f64()).unwrap();
+        let t = NoNeg::wrap(dt.as_secs_f64() as Float).unwrap();
         // Amounts in `log` are per step until converted into per second rates at the end
         let mut log = ReactorLog {
             intake: std::mem::take(&mut self.intake),
@@ -1361,10 +1377,7 @@ impl<T> Bug<T> {
             nearest_bug,
         };
 
-        let VerboseOutput {
-            output: brain_output,
-            activations,
-        } = self.brain.proceed_verbosely(brain_input.clone());
+        let brain_output = self.brain.proceed(&brain_input);
 
         // with Kleiber's law rates grow slower than tissue
         let size = self.metabolic_size(env.rules());
@@ -1525,7 +1538,7 @@ impl<T> Bug<T> {
 
         /* per step amounts into per second rates */
         {
-            let s = dt.as_secs_f64();
+            let s = dt.as_secs_f64() as Float;
             let per_second = noneg_float(1. / s);
             log.recipe_units = log.recipe_units.map(|x| x / s);
             log.intake = log.intake.scaled(per_second);
@@ -1540,15 +1553,10 @@ impl<T> Bug<T> {
         }
         self.last_reactor_log = log;
 
-        let log = BrainLog {
-            input: brain_input,
-            output: brain_output,
-            activations,
-        };
-        // the allocation is reused: the log changes every step
-        match &mut self.last_brain_log {
-            Some(b) => **b = log,
-            None => self.last_brain_log = Some(Box::new(log)),
+        // the allocation is reused: the input changes every step
+        match &mut self.last_brain_input {
+            Some(b) => **b = brain_input,
+            None => self.last_brain_input = Some(Box::new(brain_input)),
         }
 
         if self.body.growth < self.min_growth() {
@@ -1702,10 +1710,10 @@ mod tests {
             },
         );
         bug.reabsorb_embryo(noneg_float(100.));
-        assert!(bug.resources().total().unwrap() <= capacity.unwrap() + 1e-9);
+        assert!(bug.resources().total().unwrap() <= capacity.unwrap() + 1e-5);
         let left = bug.embryo().unwrap().body().total().unwrap();
         assert!(
-            (left - 1.).abs() < 1e-9,
+            (left - 1.).abs() < 1e-5,
             "what doesn't fit stays in the embryo: {left}"
         );
 

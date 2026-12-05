@@ -4734,7 +4734,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 [[package]]
 name = "simple_neural_net"
 version = "0.0.1"
-source = "git+https://github.com/burbokop/simple_neural_net.git?rev=2b7c0f0b0322c439199c5bf015cb13f69245909d#2b7c0f0b0322c439199c5bf015cb13f69245909d"
+source = "git+https://github.com/burbokop/simple_neural_net.git?rev=db5ccb225be426f7f5b816b24a8e2f774364a95c#db5ccb225be426f7f5b816b24a8e2f774364a95c"
 dependencies = [
  "rand 0.8.8",
  "serde",
@@ -4744,7 +4744,7 @@ dependencies = [
 [[package]]
 name = "simple_neural_net_macro"
 version = "0.0.1"
-source = "git+https://github.com/burbokop/simple_neural_net.git?rev=2b7c0f0b0322c439199c5bf015cb13f69245909d#2b7c0f0b0322c439199c5bf015cb13f69245909d"
+source = "git+https://github.com/burbokop/simple_neural_net.git?rev=db5ccb225be426f7f5b816b24a8e2f774364a95c#db5ccb225be426f7f5b816b24a8e2f774364a95c"
 dependencies = [
  "proc-macro2",
  "quote",

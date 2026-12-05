@@ -1,3 +1,4 @@
+use crate::utils::float_consts::PI;
 use crate::{
     color::Color,
     math::{self, clamp_into_range, noneg_float, Angle, DeltaAngle, NoNeg},
@@ -5,15 +6,13 @@ use crate::{
     shape::{BodyShape, Decoration},
     utils::{Float, RequiredToBeInRange as _},
 };
-use simple_neural_net::{normalizers, Arr, Layer as _, Perceptron, PerceptronLayer};
-use std::f64::consts::PI;
-
-// Must match `INPUT_SIZE`, `HIDDEN_SIZE` and `OUTPUT_SIZE` (the macro needs literals).
-simple_neural_net::compose_layers!(Net, 29, 16, 16);
+use simple_neural_net::{Arr, Layer as _, Perceptron, PerceptronLayer};
 
 pub const INPUT_SIZE: usize = 29;
 pub const HIDDEN_SIZE: usize = 16;
 pub const OUTPUT_SIZE: usize = 16;
+
+simple_neural_net::compose_layers!(Net, INPUT_SIZE, HIDDEN_SIZE, OUTPUT_SIZE);
 
 /// Number of genes encoding a brain. Layout (relative to the start of the brain region):
 /// first layer weights (neuron-major), second layer weights (neuron-major),
@@ -252,6 +251,12 @@ fn fraction(part: NoNeg<Float>, whole: NoNeg<Float>) -> Float {
     }
 }
 
+/// Activation function: like a sigmoid from -1 to 1, without an exponent.
+#[inline(always)]
+fn fast_fake_sigmoid(x: Float) -> Float {
+    x / (1. + x.abs())
+}
+
 fn rectify(activation: Float) -> NoNeg<Float> {
     NoNeg::wrap(activation.max(0.)).unwrap()
 }
@@ -328,8 +333,8 @@ pub(crate) struct VerboseOutput {
     pub activations: Activations,
 }
 
-impl From<Input> for [Float; INPUT_SIZE] {
-    fn from(value: Input) -> Self {
+impl From<&Input> for [Float; INPUT_SIZE] {
+    fn from(value: &Input) -> Self {
         let mut r = [0.; INPUT_SIZE];
         r[input::TOTAL_FILL] = fraction(value.resources.total(), value.capacity);
         for (resource, amount) in value.resources.iter() {
@@ -441,23 +446,19 @@ impl Brain {
         }
     }
 
-    pub(crate) fn proceed(&self, input: Input) -> Output {
-        self.net
-            .proceed(&input.into(), normalizers::fast_fake_sigmoid)
-            .into()
+    pub(crate) fn proceed(&self, input: &Input) -> Output {
+        self.net.proceed(&input.into(), fast_fake_sigmoid).into()
     }
 
     /// Raw output activations for an already encoded input vector.
     pub(crate) fn proceed_raw(&self, input: &[Float; INPUT_SIZE]) -> [Float; OUTPUT_SIZE] {
-        let out = self.net.proceed(input, normalizers::fast_fake_sigmoid);
+        let out = self.net.proceed(input, fast_fake_sigmoid);
         std::array::from_fn(|i| out[i])
     }
 
-    pub(crate) fn proceed_verbosely(&self, input: Input) -> VerboseOutput {
+    pub(crate) fn proceed_verbosely(&self, input: &Input) -> VerboseOutput {
         let i = input.into();
-        let (r0, r1) = self
-            .net
-            .proceed_verbosely(&i, normalizers::fast_fake_sigmoid);
+        let (r0, r1) = self.net.proceed_verbosely(&i, fast_fake_sigmoid);
         VerboseOutput {
             output: r1.clone().into(),
             activations: (i, *r0, *r1),
@@ -469,6 +470,36 @@ impl Brain {
 mod tests {
     use super::*;
     use crate::resources::{Resource, RECIPES};
+
+    /// The net computes the same as the gene layout read directly.
+    #[test]
+    fn forward_pass_matches_genes() {
+        let genes: Vec<Float> = (0..GENES_LEN)
+            .map(|k| ((k * 7919 % 1000) as Float / 500. - 1.) * 0.5)
+            .collect();
+        let input: [Float; INPUT_SIZE] =
+            std::array::from_fn(|i| ((i * 37 % 29) as Float / 14. - 1.).clamp(-1., 1.));
+        let hidden: Vec<Float> = (0..HIDDEN_SIZE)
+            .map(|n| {
+                let sum: Float = (0..INPUT_SIZE)
+                    .map(|i| input[i] * genes[l0_weight_gene(n, i)])
+                    .sum();
+                fast_fake_sigmoid(sum - genes[l0_bias_gene(n)])
+            })
+            .collect();
+        let expected: Vec<Float> = (0..OUTPUT_SIZE)
+            .map(|o| {
+                let sum: Float = (0..HIDDEN_SIZE)
+                    .map(|n| hidden[n] * genes[l1_weight_gene(o, n)])
+                    .sum();
+                fast_fake_sigmoid(sum - genes[l1_bias_gene(o)])
+            })
+            .collect();
+        let output = Brain::new(&genes).proceed_raw(&input);
+        for o in 0..OUTPUT_SIZE {
+            assert!((output[o] - expected[o]).abs() < 1e-5, "{o}");
+        }
+    }
 
     #[test]
     fn full_names_match_slots() {

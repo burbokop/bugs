@@ -60,6 +60,18 @@ impl<T> Chunk<T> {
     }
 }
 
+/// `v.floor() as isize` without calling `floor`: the baseline x86-64 target has no rounding
+/// instruction, so `floor` is a library call, and chunk keys are computed all the time.
+#[inline(always)]
+fn floor_to_isize(v: Float) -> isize {
+    let t = v as isize;
+    if (t as Float) > v {
+        t - 1
+    } else {
+        t
+    }
+}
+
 /// Coordinates of a chunk: the chunk `(x, y)` covers `x * W..(x + 1) * W` and
 /// `y * H..(y + 1) * H`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -86,8 +98,8 @@ impl RawChunkIndex {
 
     fn from_position<const W: usize, const H: usize>(position: Point<Float>) -> Self {
         Self {
-            x: (position.x() / W as Float).floor() as isize,
-            y: (position.y() / H as Float).floor() as isize,
+            x: floor_to_isize(position.x() / W as Float),
+            y: floor_to_isize(position.y() / H as Float),
         }
     }
 
@@ -99,9 +111,20 @@ impl RawChunkIndex {
     /// [`Self::distance_sqr`] for a grid of cells `w` by `h`.
     #[inline]
     fn distance_sqr_sized(&self, w: Float, h: Float, p: Point<Float>) -> Float {
-        let (x0, y0) = (self.x as Float * w, self.y as Float * h);
-        let dx = (x0 - p.x()).max(p.x() - (x0 + w)).max(0.);
-        let dy = (y0 - p.y()).max(p.y() - (y0 + h)).max(0.);
+        // comparisons instead of `max` (which also handles NaN, at a cost): searches call this
+        // for every chunk and coarse cell they consider
+        #[inline(always)]
+        fn gap(v: Float, start: Float, size: Float) -> Float {
+            if v < start {
+                start - v
+            } else if v > start + size {
+                v - (start + size)
+            } else {
+                0.
+            }
+        }
+        let dx = gap(*p.x(), self.x as Float * w, w);
+        let dy = gap(*p.y(), self.y as Float * h, h);
         dx * dx + dy * dy
     }
 
@@ -182,11 +205,31 @@ pub(crate) struct ChunkedVec<T, const W: usize, const H: usize> {
     order: Vec<RawChunkIndex>,
     coarse: HashMap<RawChunkIndex, CoarseCell, FxBuildHasher>,
     len: usize,
-    /// Upper bound of the extent of all items.
-    max_extent: Float,
+    /// Coarse cells whose extent exceeds [`Self::GIANT_EXTENT`]: they hold items reaching far
+    /// out of them (e.g. a big blob of merged food). Searches check them on their own, so a few
+    /// giant items don't widen every search in the world.
+    giants: Vec<RawChunkIndex>,
+    /// Upper bound of the extent of the coarse cells that aren't giants.
+    ring_extent: Float,
 }
 
 impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
+    /// Coarse cells with a larger extent are giants (see [`Self::giants`]).
+    const GIANT_EXTENT: Float = (if W < H { W } else { H }) as Float * COARSE as Float / 4.;
+
+    /// Keeps [`Self::giants`] and [`Self::ring_extent`] up to date when the extent of coarse
+    /// cell `ck` becomes `extent`.
+    #[inline]
+    fn note_cell_extent(&mut self, ck: RawChunkIndex, extent: Float) {
+        if extent > Self::GIANT_EXTENT {
+            if !self.giants.contains(&ck) {
+                self.giants.push(ck);
+            }
+        } else if extent > self.ring_extent {
+            self.ring_extent = extent;
+        }
+    }
+
     pub(crate) fn chunks<'a>(&'a self) -> impl Iterator<Item = (ChunkIndex, &'a [T])> + 'a {
         self.order
             .iter()
@@ -222,6 +265,8 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         } else {
             cell.occupied &= !key.bit();
         }
+        let cell_extent = cell.extent;
+        self.note_cell_extent(key.coarse(), cell_extent);
     }
 
     /// Chunks (including empty ones) overlapping `rect`, in sorted order.
@@ -301,49 +346,69 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     ) where
         F: FnMut(Index, &T),
     {
-        let e = self.max_extent * extent_scale;
         let (min_x, min_y, max_x, max_y) = (*min.x(), *min.y(), *max.x(), *max.y());
-        let (a, b) = Self::key_range((min_x - e, min_y - e).into(), (max_x + e, max_y + e).into());
-        let (ca, cb) = (a.coarse(), b.coarse());
         let (cw, ch) = (
             (W as isize * COARSE) as Float,
             (H as isize * COARSE) as Float,
         );
+        // the occupied chunks of coarse cell `ck` in the key range `a..=b` whose items may
+        // reach into the rectangle
+        let visit_cell = |ck: RawChunkIndex,
+                          cell: &CoarseCell,
+                          a: RawChunkIndex,
+                          b: RawChunkIndex,
+                          f: &mut F| {
+            let (x0, y0) = (ck.x as Float * cw, ck.y as Float * ch);
+            let ce = cell.extent * extent_scale;
+            if x0 - ce > max_x || x0 + cw + ce < min_x || y0 - ce > max_y || y0 + ch + ce < min_y {
+                return;
+            }
+            let ys = a.y.max(ck.y * COARSE)..=b.y.min(ck.y * COARSE + COARSE - 1);
+            let xs = a.x.max(ck.x * COARSE)..=b.x.min(ck.x * COARSE + COARSE - 1);
+            for y in ys {
+                for x in xs.clone() {
+                    // empty chunks aren't looked up
+                    if cell.occupied & RawChunkIndex::new(x, y).bit() != 0 {
+                        self.visit_chunk_in_rect(
+                            x,
+                            y,
+                            min_x,
+                            min_y,
+                            max_x,
+                            max_y,
+                            extent_scale,
+                            &mut *f,
+                        );
+                    }
+                }
+            }
+        };
+        let key_range = |e: Float| {
+            Self::key_range((min_x - e, min_y - e).into(), (max_x + e, max_y + e).into())
+        };
+
+        // giant cells on their own (see [`Self::giants`]), with their own extent
+        for ck in &self.giants {
+            if let Some(cell) = self.coarse.get(ck).filter(|c| c.occupied != 0) {
+                let (a, b) = key_range(cell.extent * extent_scale);
+                visit_cell(*ck, cell, a, b, &mut f);
+            }
+        }
+        // the other cells: the range only grows by their extents
+        let (a, b) = key_range(self.ring_extent * extent_scale);
+        let (ca, cb) = (a.coarse(), b.coarse());
         for cy in ca.y..=cb.y {
             for cx in ca.x..=cb.x {
                 // whole empty regions are skipped
                 let ck = RawChunkIndex::new(cx, cy);
-                let Some(cell) = self.coarse.get(&ck).filter(|c| c.occupied != 0) else {
+                let Some(cell) = self
+                    .coarse
+                    .get(&ck)
+                    .filter(|c| c.occupied != 0 && c.extent <= Self::GIANT_EXTENT)
+                else {
                     continue;
                 };
-                let (x0, y0) = (cx as Float * cw, cy as Float * ch);
-                let ce = cell.extent * extent_scale;
-                if x0 - ce > max_x
-                    || x0 + cw + ce < min_x
-                    || y0 - ce > max_y
-                    || y0 + ch + ce < min_y
-                {
-                    continue;
-                }
-                let ys = a.y.max(cy * COARSE)..=b.y.min(cy * COARSE + COARSE - 1);
-                let xs = a.x.max(cx * COARSE)..=b.x.min(cx * COARSE + COARSE - 1);
-                for y in ys {
-                    for x in xs.clone() {
-                        // empty chunks aren't looked up
-                        if cell.occupied & RawChunkIndex::new(x, y).bit() != 0 {
-                            self.visit_chunk_in_rect(
-                                x,
-                                y,
-                                min_x,
-                                min_y,
-                                max_x,
-                                max_y,
-                                extent_scale,
-                                &mut f,
-                            );
-                        }
-                    }
-                }
+                visit_cell(ck, cell, a, b, &mut f);
             }
         }
     }
@@ -405,8 +470,9 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         }
         if let Some(cell) = self.coarse.get_mut(&key.coarse()) {
             cell.extent = cell.extent.max(extent);
+            let cell_extent = cell.extent;
+            self.note_cell_extent(key.coarse(), cell_extent);
         }
-        self.max_extent = self.max_extent.max(extent);
     }
 
     /// Recomputes extents and kinds (they only grow otherwise) and coarse cells from scratch.
@@ -414,12 +480,10 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     where
         T: Position,
     {
-        self.max_extent = 0.;
         self.coarse.clear();
         for (k, c) in self.chunks.iter_mut() {
             c.extent = c.items.iter().map(|i| i.extent()).fold(0., Float::max);
             c.kinds = c.items.iter().fold(0, |kinds, i| kinds | i.kinds());
-            self.max_extent = self.max_extent.max(c.extent);
             let cell = self.coarse.entry(k.coarse()).or_default();
             cell.items += c.items.len();
             cell.extent = cell.extent.max(c.extent);
@@ -428,6 +492,14 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                 cell.occupied |= k.bit();
             }
         }
+        self.giants.clear();
+        self.ring_extent = 0.;
+        let extents: Vec<_> = self.coarse.iter().map(|(k, c)| (*k, c.extent)).collect();
+        for (k, extent) in extents {
+            self.note_cell_extent(k, extent);
+        }
+        // a stable order, so searches visit giant cells in the same order every time
+        self.giants.sort_unstable();
     }
 
     /// Removes the first item in the chunk of `position` for which `f` returns false.
@@ -471,7 +543,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     {
         let key = RawChunkIndex::from_position::<W, H>(v.position());
         let (extent, kinds) = (v.extent(), v.kinds());
-        self.max_extent = self.max_extent.max(extent);
         self.chunk_or_insert(key).add(v);
         self.count(key, 1, extent, kinds, true);
         self.len += 1;
@@ -559,50 +630,81 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             let reach = best_distance + extent;
             k.distance_sqr_sized(cw, ch, position) < reach * reach
         };
-        let center = RawChunkIndex::from_position::<W, H>(position).coarse();
-        let side = cw.min(ch);
-        let rings = ((range + self.max_extent) / side).ceil() as isize + 1;
-        for ring in 0..=rings {
-            // every point of ring `ring` is at least `ring - 1` coarse cells away
-            let bound = (ring - 1).max(0) as Float * side - self.max_extent;
-            if bound >= best_distance {
-                break;
-            }
-            for ck in ring_keys(center, ring) {
-                if !coarse_may_be_closer(&ck, self.max_extent, best_distance) {
-                    continue;
-                }
-                let Some(cell) = self
-                    .coarse
-                    .get(&ck)
-                    .filter(|c| c.occupied != 0 && c.kinds & kinds != 0)
-                else {
-                    continue;
-                };
-                if !coarse_may_be_closer(&ck, cell.extent, best_distance) {
-                    continue;
-                }
-                // only chunks of the cell within reach
-                let reach = best_distance + cell.extent;
-                let (a, b) = Self::key_range(
-                    (position.x() - reach, position.y() - reach).into(),
-                    (position.x() + reach, position.y() + reach).into(),
-                );
-                for y in a.y.max(ck.y * COARSE)..=b.y.min(ck.y * COARSE + COARSE - 1) {
-                    for x in a.x.max(ck.x * COARSE)..=b.x.min(ck.x * COARSE + COARSE - 1) {
-                        let k = RawChunkIndex::new(x, y);
-                        // empty chunks aren't looked up
-                        if cell.occupied & k.bit() != 0
-                            && chunk_may_be_closer(&k, cell.extent, best_distance)
-                        {
-                            if let Some(c) = self.chunks.get(&k).filter(|c| c.kinds & kinds != 0) {
-                                if chunk_may_be_closer(&k, c.extent, best_distance) {
-                                    visit(&c.items, &mut best, &mut best_distance);
-                                }
-                            }
+        // the chunks of coarse cell `ck` which may hold a closer item
+        let mut visit_cell = |ck: RawChunkIndex,
+                              cell: &'a CoarseCell,
+                              best: &mut Option<(B, Float)>,
+                              best_distance: &mut Float| {
+            // only chunks of the cell within reach
+            let reach = *best_distance + cell.extent;
+            let (a, b) = Self::key_range(
+                (position.x() - reach, position.y() - reach).into(),
+                (position.x() + reach, position.y() + reach).into(),
+            );
+            let (x0, y0) = (ck.x * COARSE, ck.y * COARSE);
+            let in_reach = cell_mask(
+                (a.x - x0).max(0),
+                (b.x - x0).min(COARSE - 1),
+                (a.y - y0).max(0),
+                (b.y - y0).min(COARSE - 1),
+            );
+            // occupied chunks within reach only, row by row, left to right (empty chunks
+            // aren't looked up, nor even looped over)
+            let mut bits = cell.occupied & in_reach;
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as isize;
+                bits &= bits - 1;
+                let k = RawChunkIndex::new(x0 + bit % COARSE, y0 + bit / COARSE);
+                if chunk_may_be_closer(&k, cell.extent, *best_distance) {
+                    if let Some(c) = self.chunks.get(&k).filter(|c| c.kinds & kinds != 0) {
+                        if chunk_may_be_closer(&k, c.extent, *best_distance) {
+                            visit(&c.items, best, best_distance);
                         }
                     }
                 }
+            }
+        };
+        let cell_of_kinds = |ck: &RawChunkIndex| {
+            self.coarse
+                .get(ck)
+                .filter(|c| c.occupied != 0 && c.kinds & kinds != 0)
+        };
+
+        // giant cells first, on their own: the ring search below only covers the extents of
+        // the other cells
+        for ck in &self.giants {
+            if let Some(cell) = cell_of_kinds(ck) {
+                if coarse_may_be_closer(ck, cell.extent, best_distance) {
+                    visit_cell(*ck, cell, &mut best, &mut best_distance);
+                }
+            }
+        }
+
+        let center = RawChunkIndex::from_position::<W, H>(position).coarse();
+        let side = cw.min(ch);
+        let extent = self.ring_extent;
+        let rings = ((range + extent) / side).ceil() as isize + 1;
+        for ring in 0..=rings {
+            // every point of ring `ring` is at least `ring - 1` coarse cells away
+            let bound = (ring - 1).max(0) as Float * side - extent;
+            if bound >= best_distance {
+                break;
+            }
+            for i in 0..ring_len(ring) {
+                let ck = ring_key(center, ring, i);
+                if !coarse_may_be_closer(&ck, extent, best_distance) {
+                    continue;
+                }
+                let Some(cell) = cell_of_kinds(&ck) else {
+                    continue;
+                };
+                // giant cells were searched above
+                if cell.extent > Self::GIANT_EXTENT
+                    || !coarse_may_be_closer(&ck, cell.extent, best_distance)
+                {
+                    continue;
+                }
+                visit_cell(ck, cell, &mut best, &mut best_distance);
             }
         }
         best.map(|(b, d)| (b, NoNeg::wrap(d).unwrap()))
@@ -640,7 +742,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         let occupied = !c.items.is_empty();
         self.count(from, -1, 0., 0, occupied);
         let (extent, kinds) = (item.extent(), item.kinds());
-        self.max_extent = self.max_extent.max(extent);
         self.chunk_or_insert(to).add(item);
         self.count(to, 1, extent, kinds, true);
         true
@@ -701,28 +802,69 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         let chunks = &self.chunks;
         self.order.retain(|k| chunks.contains_key(k));
         self.coarse.retain(|_, c| c.items > 0);
+        let coarse = &self.coarse;
+        self.giants.retain(|k| coarse.contains_key(k));
     }
 }
 
-/// Keys of the square ring of chunks at Chebyshev distance `ring` from `center`.
+/// Bits (see [`RawChunkIndex::bit`]) of the chunks of a coarse cell with local coordinates
+/// `x0..=x1`, `y0..=y1` (empty if a range is empty).
+#[inline]
+fn cell_mask(x0: isize, x1: isize, y0: isize, y1: isize) -> u64 {
+    if x0 > x1 || y0 > y1 {
+        return 0;
+    }
+    const _: () = assert!(COARSE == 8, "one byte per row of chunks");
+    let row = ((1u64 << (x1 - x0 + 1)) - 1) << x0;
+    // the lowest bit of rows y0..=y1; multiplying copies `row` (a byte) into each of them
+    let rows = (0x0101_0101_0101_0101u64 >> (8 * (7 - (y1 - y0)))) << (8 * y0);
+    row * rows
+}
+
+/// Number of keys in the square ring of chunks at Chebyshev distance `ring` (see [`ring_key`]).
+#[inline]
+fn ring_len(ring: isize) -> isize {
+    if ring == 0 {
+        1
+    } else {
+        8 * ring
+    }
+}
+
+/// Key `i` (`0..ring_len(ring)`) of the square ring of chunks at Chebyshev distance `ring` from
+/// `center`: the top and bottom rows (interleaved, left to right), then the left and right
+/// columns without corners (interleaved, top to bottom). Computed by index, so searches loop
+/// over a ring without an iterator chain.
+#[inline]
+fn ring_key(center: RawChunkIndex, ring: isize, i: isize) -> RawChunkIndex {
+    if ring == 0 {
+        return center;
+    }
+    let row_keys = 2 * (2 * ring + 1);
+    if i < row_keys {
+        let x = center.x - ring + i / 2;
+        let y = if i % 2 == 0 {
+            center.y - ring
+        } else {
+            center.y + ring
+        };
+        RawChunkIndex::new(x, y)
+    } else {
+        let j = i - row_keys;
+        let y = center.y - ring + 1 + j / 2;
+        let x = if j % 2 == 0 {
+            center.x - ring
+        } else {
+            center.x + ring
+        };
+        RawChunkIndex::new(x, y)
+    }
+}
+
+/// Keys of the square ring of chunks at Chebyshev distance `ring` from `center` (see
+/// [`ring_key`] for the order).
 fn ring_keys(center: RawChunkIndex, ring: isize) -> impl Iterator<Item = RawChunkIndex> {
-    let (cx, cy) = (center.x, center.y);
-    let side = if ring == 0 { 1 } else { 2 * ring + 1 };
-    // top and bottom rows, then left and right columns without corners
-    let rows = (0..side).flat_map(move |i| {
-        let x = cx - ring + i;
-        let top = RawChunkIndex::new(x, cy - ring);
-        let bottom = RawChunkIndex::new(x, cy + ring);
-        std::iter::once(top).chain((ring > 0).then_some(bottom))
-    });
-    let cols = (1..(side - 1).max(1)).flat_map(move |i| {
-        let y = cy - ring + i;
-        [
-            RawChunkIndex::new(cx - ring, y),
-            RawChunkIndex::new(cx + ring, y),
-        ]
-    });
-    rows.chain(cols.filter(move |_| ring > 0))
+    (0..ring_len(ring)).map(move |i| ring_key(center, ring, i))
 }
 
 impl<T, const W: usize, const H: usize> std::ops::Index<Index> for ChunkedVec<T, W, H> {
@@ -747,7 +889,6 @@ impl<T: Position, const W: usize, const H: usize> FromIterator<T> for ChunkedVec
             // order would insert most new chunks into the middle of it)
             let key = RawChunkIndex::from_position::<W, H>(v.position());
             let (extent, kinds) = (v.extent(), v.kinds());
-            result.max_extent = result.max_extent.max(extent);
             result.chunks.entry(key).or_default().add(v);
             result.count(key, 1, extent, kinds, true);
             result.len += 1;
@@ -765,7 +906,8 @@ impl<T, const W: usize, const H: usize> Default for ChunkedVec<T, W, H> {
             order: Vec::new(),
             coarse: Default::default(),
             len: 0,
-            max_extent: 0.,
+            giants: Vec::new(),
+            ring_extent: 0.,
         }
     }
 }
@@ -809,7 +951,8 @@ impl<'de, T: Deserialize<'de> + Position, const W: usize, const H: usize> Deseri
             order,
             coarse: Default::default(),
             len,
-            max_extent: 0.,
+            giants: Vec::new(),
+            ring_extent: 0.,
         };
         result.refresh_extents();
         Ok(result)
@@ -866,6 +1009,67 @@ mod tests {
         for (k, cell) in &pushed.coarse {
             assert_eq!(collected.coarse[k].occupied, cell.occupied);
             assert_eq!(collected.coarse[k].items, cell.items);
+        }
+    }
+
+    /// The order of ring keys decides which of equally distant items a search finds: it must
+    /// not change (this is the order of the original iterator implementation).
+    #[test]
+    fn ring_key_order_is_stable() {
+        fn reference(center: RawChunkIndex, ring: isize) -> Vec<RawChunkIndex> {
+            let (cx, cy) = (center.x, center.y);
+            let side = if ring == 0 { 1 } else { 2 * ring + 1 };
+            let mut keys = Vec::new();
+            for i in 0..side {
+                keys.push(RawChunkIndex::new(cx - ring + i, cy - ring));
+                if ring > 0 {
+                    keys.push(RawChunkIndex::new(cx - ring + i, cy + ring));
+                }
+            }
+            if ring > 0 {
+                for i in 1..side - 1 {
+                    keys.push(RawChunkIndex::new(cx - ring, cy - ring + i));
+                    keys.push(RawChunkIndex::new(cx + ring, cy - ring + i));
+                }
+            }
+            keys
+        }
+        let c = RawChunkIndex::new(-5, 7);
+        for ring in 0..6 {
+            assert_eq!(
+                ring_keys(c, ring).collect::<Vec<_>>(),
+                reference(c, ring),
+                "{ring}"
+            );
+        }
+    }
+
+    #[test]
+    fn cell_mask_selects_the_range() {
+        for (x0, x1, y0, y1) in [
+            (0, 7, 0, 7),
+            (2, 5, 1, 3),
+            (3, 3, 6, 6),
+            (5, 4, 0, 7),
+            (0, 7, 7, 6),
+        ] {
+            let mut expected = 0u64;
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    expected |= RawChunkIndex::new(x, y).bit();
+                }
+            }
+            assert_eq!(cell_mask(x0, x1, y0, y1), expected, "{x0} {x1} {y0} {y1}");
+        }
+    }
+
+    #[test]
+    fn floor_to_isize_matches_floor() {
+        let mut v: Vec<Float> = vec![0., -0., 0.5, -0.5, 1., -1., 1.5, -1.5, 255.99, -255.99];
+        v.extend((-2000..2000).map(|i| i as Float * 0.37));
+        v.extend([1e7, -1e7, 3.4e9, -3.4e9, Float::NAN]);
+        for x in v {
+            assert_eq!(floor_to_isize(x), x.floor() as isize, "{x}");
         }
     }
 
@@ -966,6 +1170,114 @@ mod tests {
             let found =
                 v.find_nearest_filter_map(p, range, u32::MAX, |d| Some((d.position(), d.2)), Some);
             assert_eq!(found.map(|(_, d)| d.unwrap()), expected);
+        }
+    }
+
+    /// A few giant items (far wider than a coarse cell) are searched on their own: searches
+    /// stay exact, whether the index was built by pushing or from scratch.
+    #[test]
+    fn searches_stay_exact_with_giant_items() {
+        let mut rng = Pcg64::seed_from_u64(11);
+        let mut items: Vec<Disk> = (0..3000)
+            .map(|_| {
+                Disk(
+                    rng.random_range(-2000. ..2000.),
+                    rng.random_range(-2000. ..2000.),
+                    rng.random_range(0. ..4.),
+                )
+            })
+            .collect();
+        for _ in 0..3 {
+            items.push(Disk(
+                rng.random_range(-2000. ..2000.),
+                rng.random_range(-2000. ..2000.),
+                rng.random_range(300. ..700.),
+            ));
+        }
+        let mut pushed: ChunkedVec<Disk, 64, 64> = Default::default();
+        for d in &items {
+            pushed.push(d.clone());
+        }
+        let mut collected: ChunkedVec<Disk, 64, 64> = items.iter().cloned().collect();
+        collected.refresh_extents();
+        assert_eq!(collected.giants.len(), 3);
+        assert!(collected.ring_extent < 4.);
+        let edge = |d: &Disk, p: Point<Float>| ((p - d.position()).len() - d.2).max(0.);
+        for _ in 0..500 {
+            let p: Point<Float> = (
+                rng.random_range(-2500. ..2500.),
+                rng.random_range(-2500. ..2500.),
+            )
+                .into();
+            let range = NoNeg::wrap(rng.random_range(1. ..400.)).unwrap();
+            let expected = items
+                .iter()
+                .map(|d| edge(d, p))
+                .filter(|d| *d < range.unwrap())
+                .fold(None, |best: Option<Float>, d| {
+                    Some(best.map_or(d, |b| b.min(d)))
+                });
+            for v in [&pushed, &collected] {
+                let found = v.find_nearest_filter_map(
+                    p,
+                    range,
+                    u32::MAX,
+                    |d| Some((d.position(), d.2)),
+                    Some,
+                );
+                assert_eq!(found.map(|(_, d)| d.unwrap()), expected);
+            }
+        }
+    }
+
+    /// Area queries find every item reaching into the rectangle, once, also with giant items.
+    #[test]
+    fn rect_queries_find_giant_items() {
+        let mut rng = Pcg64::seed_from_u64(12);
+        let mut items: Vec<Disk> = (0..3000)
+            .map(|_| {
+                Disk(
+                    rng.random_range(-2000. ..2000.),
+                    rng.random_range(-2000. ..2000.),
+                    rng.random_range(0. ..4.),
+                )
+            })
+            .collect();
+        for _ in 0..3 {
+            items.push(Disk(
+                rng.random_range(-2000. ..2000.),
+                rng.random_range(-2000. ..2000.),
+                rng.random_range(300. ..700.),
+            ));
+        }
+        let v: ChunkedVec<Disk, 64, 64> = items.iter().cloned().collect();
+        assert_eq!(v.giants.len(), 3);
+        for _ in 0..500 {
+            let c: Point<Float> = (
+                rng.random_range(-2500. ..2500.),
+                rng.random_range(-2500. ..2500.),
+            )
+                .into();
+            let r = rng.random_range(1. ..50.);
+            let scale = rng.random_range(1. ..2.);
+            let (min, max) = (
+                Point::from((c.x() - r, c.y() - r)),
+                Point::from((c.x() + r, c.y() + r)),
+            );
+            let mut seen = Vec::new();
+            v.for_each_in_rect_scaled(min, max, scale, |_, d| seen.push(d.clone()));
+            for d in &items {
+                let e = d.2 * scale;
+                let reaches = d.0 + e >= *min.x()
+                    && d.0 - e <= *max.x()
+                    && d.1 + e >= *min.y()
+                    && d.1 - e <= *max.y();
+                let count = seen.iter().filter(|s| *s == d).count();
+                assert!(count <= 1, "{d:?} visited {count} times");
+                if reaches {
+                    assert_eq!(count, 1, "{d:?} reaches {min:?}..{max:?} (scale {scale})");
+                }
+            }
         }
     }
 

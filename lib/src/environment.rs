@@ -1,9 +1,10 @@
 mod physics_pass;
 
+use crate::utils::float_consts::PI;
+
 use std::{
-    cell::{Ref, RefCell, RefMut},
+    cell::{Cell, Ref, RefCell, RefMut},
     collections::BTreeSet,
-    f64::consts::PI,
     ops::Deref,
     rc::Rc,
     time::Duration,
@@ -510,10 +511,27 @@ fn founder_metabolism() -> Vec<(usize, Float)> {
 }
 
 /// Vision arc check of the nearest searches, precomputed once per search.
+///
+/// A circle is seen if it overlaps the vision cone (apex at the bug, axis along the vision
+/// rotation, half angle `half_arc`): either its center is within the cone, or it reaches over
+/// one of the two edges of the cone. Tested with dot and cross products of vectors computed once
+/// per search, so items need no trigonometry (it was an `atan2`, an `asin` and angle
+/// normalizations per item). The same test as "the direction to the center is within the arc
+/// widened by `asin(radius / distance)` on each side", up to rounding at the very edge.
 struct VisionTest {
     position: Point<Float>,
+    vision_rotation: Angle<Float>,
     half_arc: Float,
-    arc: Range<Angle<Float>>,
+    /// Computed on the first test: many searches test no item at all.
+    cone: std::cell::OnceCell<VisionCone>,
+}
+
+struct VisionCone {
+    /// Unit vector along the vision rotation.
+    axis: V2,
+    cos_half_arc: Float,
+    /// Unit vectors along the edges of the arc.
+    edges: [V2; 2],
 }
 
 impl VisionTest {
@@ -524,35 +542,47 @@ impl VisionTest {
     ) -> Self {
         Self {
             position,
+            vision_rotation,
             half_arc: vision_half_arc.unwrap().radians(),
-            arc: Range {
-                start: vision_rotation - vision_half_arc.unwrap(),
-                end: vision_rotation + vision_half_arc.unwrap(),
-            },
+            cone: std::cell::OnceCell::new(),
         }
     }
 
-    /// Whether any part of a circle at `other` of `radius` is within the vision arc (needs an
-    /// `atan2`).
+    fn cone(&self) -> &VisionCone {
+        self.cone.get_or_init(|| {
+            let axis = V2::new(self.vision_rotation.cos(), self.vision_rotation.sin());
+            let (sin, cos) = self.half_arc.sin_cos();
+            VisionCone {
+                axis,
+                cos_half_arc: cos,
+                edges: [axis.rotated(cos, -sin), axis.rotated(cos, sin)],
+            }
+        })
+    }
+
+    /// Whether any part of a circle at `other` of `radius` is within the vision arc.
     #[inline]
     fn in_arc(&self, other: Point<Float>, radius: Float) -> bool {
         if self.half_arc >= PI {
             return true;
         }
-        let to_other = other - self.position;
+        let to_other = V2::from(other) - V2::from(self.position);
         let distance = to_other.len();
         if distance <= radius {
             return true;
         }
-        // the circle is seen under this angle from its center direction
-        let widen = (radius / distance).asin();
-        if self.half_arc + widen >= PI {
+        let cone = self.cone();
+        // the center is within the cone: the angle to the axis is at most the half arc
+        if to_other.dot(cone.axis) >= distance * cone.cos_half_arc {
             return true;
         }
-        to_other.angle().is_contained_in(Range {
-            start: self.arc.start - DeltaAngle::from_radians(widen),
-            end: self.arc.end + DeltaAngle::from_radians(widen),
-        })
+        // the circle reaches over an edge (a ray from the apex): it is ahead of the apex along
+        // the edge, and the edge passes within `radius` of its center
+        radius > 0.
+            && cone
+                .edges
+                .iter()
+                .any(|e| to_other.dot(*e) >= 0. && e.cross(to_other).abs() <= radius)
     }
 }
 
@@ -576,7 +606,62 @@ pub const FOOD_CHUNK_SIZE: usize = 64;
 pub const BUG_CHUNK_SIZE: usize = 256;
 
 type FoodChunkedVec = ChunkedVec<Food, FOOD_CHUNK_SIZE, FOOD_CHUNK_SIZE>;
-type BugsChunkedVec<T> = ChunkedVec<Rc<RefCell<Bug<T>>>, BUG_CHUNK_SIZE, BUG_CHUNK_SIZE>;
+type BugsChunkedVec<T> = ChunkedVec<StoredBug<T>, BUG_CHUNK_SIZE, BUG_CHUNK_SIZE>;
+
+/// A bug in the bug chunks: the bug and a copy of its position.
+///
+/// Searches read the positions of many bugs: every bug in the chunks around the searcher, for
+/// every bug, every step. Read through the `Rc`, each one is a cache miss (a bug is a separate,
+/// big allocation) and a borrow check, while the copies lie next to each other in the chunk.
+/// The copy must be updated whenever the bug moves: in the decision loop right after the bug's
+/// own motion, and after the physics pass (collisions).
+pub struct StoredBug<T> {
+    position: Cell<Point<Float>>,
+    bug: Rc<RefCell<Bug<T>>>,
+}
+
+impl<T> StoredBug<T> {
+    fn new(bug: Rc<RefCell<Bug<T>>>) -> Self {
+        let position = Cell::new(bug.borrow().position());
+        Self { position, bug }
+    }
+
+    pub fn bug(&self) -> &Rc<RefCell<Bug<T>>> {
+        &self.bug
+    }
+
+    /// Updates the copy of the position: `position` must be the bug's current one.
+    fn sync_position(&self, position: Point<Float>) {
+        self.position.set(position);
+    }
+}
+
+impl<T> Deref for StoredBug<T> {
+    type Target = Rc<RefCell<Bug<T>>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bug
+    }
+}
+
+impl<T> Position for StoredBug<T> {
+    fn position(&self) -> Point<Float> {
+        self.position.get()
+    }
+}
+
+/// Saved as the bug alone (the format of saves doesn't change).
+impl<T: Serialize> Serialize for StoredBug<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.bug.serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for StoredBug<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Rc::<RefCell<Bug<T>>>::deserialize(deserializer).map(Self::new)
+    }
+}
 
 #[derive(Serialize)]
 pub struct Environment<T> {
@@ -838,10 +923,12 @@ impl<T> Environment<T> {
                 .iter()
                 .any(|r| matches!(r, EnvironmentRequest::Suicide));
             if !dies {
-                bug_movers.push(b, &mut bug, Some(dt.as_secs_f64()), stored_in);
+                bug_movers.push(b, &mut bug, Some(dt.as_secs_f64() as Float), stored_in);
+                // bugs deciding later see it where it moved
+                b.sync_position(bug.position());
             }
             drop(bug);
-            requesters.push((Requester::Bug(b.clone()), buffer.len()));
+            requesters.push((Requester::Bug(b.bug().clone()), buffer.len()));
         }
         let mut newborns = Vec::new();
 
@@ -908,7 +995,7 @@ impl<T> Environment<T> {
 
         drop(all_requests);
         self.request_buffer = buffer;
-        self.proceed_physics_with(dt.as_secs_f64(), bug_movers, newborns);
+        self.proceed_physics_with(dt.as_secs_f64() as Float, bug_movers, newborns);
 
         if self.speciation.recluster_due(&self.now) {
             let mut members: Vec<_> = self.bugs.iter().map(|b| b.borrow_mut()).collect();
@@ -974,9 +1061,10 @@ impl<T> Environment<T> {
             position,
             range,
             u32::MAX,
-            // `try_borrow` skips the bug that is searching (mutably borrowed). Bugs are seen by
-            // their centers (bug chunks don't track how far bugs reach).
-            |x| x.try_borrow().ok().map(|other| (other.position(), 0.)),
+            // Bugs are seen by their centers (bug chunks don't track how far bugs reach). The
+            // copies of positions are checked first, so only bugs closer than the best one so
+            // far are borrowed; `try_borrow` skips the bug that is searching (mutably borrowed).
+            |x| Some((x.position(), 0.)),
             |x| {
                 x.try_borrow()
                     .ok()
@@ -1064,7 +1152,7 @@ impl<T> Environment<T> {
     fn push_bug(&mut self, bug: Bug<T>) -> Rc<RefCell<Bug<T>>> {
         self.speciation.register_birth(bug.species());
         let rc = Rc::new(RefCell::new(bug));
-        self.bugs.push(rc.clone());
+        self.bugs.push(StoredBug::new(rc.clone()));
         rc
     }
 
@@ -1101,16 +1189,14 @@ impl<T> Environment<T> {
         })
     }
 
-    pub fn bug_chunks<'a>(
-        &'a self,
-    ) -> impl Iterator<Item = (ChunkIndex, &'a [Rc<RefCell<Bug<T>>>])> + 'a {
+    pub fn bug_chunks<'a>(&'a self) -> impl Iterator<Item = (ChunkIndex, &'a [StoredBug<T>])> + 'a {
         self.bugs.chunks()
     }
 
     pub fn bug_chunks_in_area<'a>(
         &'a self,
         rect: Rect<Float>,
-    ) -> impl Iterator<Item = (ChunkIndex, &'a [Rc<RefCell<Bug<T>>>])> + 'a {
+    ) -> impl Iterator<Item = (ChunkIndex, &'a [StoredBug<T>])> + 'a {
         self.bugs.chunks_in_area(rect)
     }
 
@@ -1218,8 +1304,24 @@ pub mod benchmark_internals {
 
     use super::Environment;
 
+    /// The searches every bug makes in a step: the nearest food and the nearest bug, with the
+    /// searching bug borrowed mutably (as in a step, so it doesn't find itself). Returns how
+    /// many searches found something.
+    pub fn nearest_searches_of_all_bugs<T>(env: &Environment<T>) -> usize {
+        let mut found = 0;
+        for b in env.bugs.iter() {
+            let bug = b.borrow_mut();
+            found += bug.find_nearest_food_in_vision_arc(env).is_some() as usize;
+            found += bug.find_nearest_bug_in_vision_arc(env).is_some() as usize;
+        }
+        found
+    }
+
     pub fn find_bug_by_id<T>(env: &Environment<T>, id: usize) -> Option<Rc<RefCell<Bug<T>>>> {
-        env.bugs.iter().find(|b| b.borrow().id() == id).cloned()
+        env.bugs
+            .iter()
+            .find(|b| b.borrow().id() == id)
+            .map(|b| b.bug().clone())
     }
 
     /// The physics pass of a step (motion, collisions, eating, merging).
@@ -1243,6 +1345,58 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    /// The vector arc test agrees with the angle based one (the circle's direction within the
+    /// arc widened by `asin(radius / distance)`), except within a hair of the arc's edge.
+    #[test]
+    fn vision_test_matches_angle_based_test() {
+        let mut rng = Pcg64::seed_from_u64(3);
+        let mut checked = 0;
+        for _ in 0..200_000 {
+            let position: Point<Float> =
+                (rng.random_range(-50. ..50.), rng.random_range(-50. ..50.)).into();
+            let rotation = Angle::from_radians(rng.random_range(0. ..2. * PI));
+            let half_arc = rng.random_range(0. ..3.3 as Float);
+            let other: Point<Float> = (
+                rng.random_range(-200. ..200.),
+                rng.random_range(-200. ..200.),
+            )
+                .into();
+            let radius = if rng.random_bool(0.3) {
+                0.
+            } else {
+                rng.random_range(0. ..40.)
+            };
+            let vision = VisionTest::new(
+                position,
+                rotation,
+                DeltaAngle::from_radians(NoNeg::wrap(half_arc).unwrap()),
+            );
+            let to_other = other - position;
+            let distance = to_other.len();
+            // angle between the direction to the circle and the vision axis
+            let off_axis = to_other.angle().signed_distance(rotation).radians().abs();
+            let reference = half_arc >= PI || distance <= radius || {
+                let widen = (radius / distance).asin();
+                off_axis <= half_arc + widen
+            };
+            let edge = half_arc
+                + if distance > radius {
+                    (radius / distance).asin()
+                } else {
+                    0.
+                };
+            if (off_axis - edge).abs() > 1e-3 {
+                checked += 1;
+                assert_eq!(
+                    vision.in_arc(other, radius),
+                    reference,
+                    "{position:?} {rotation:?} {half_arc} {other:?} {radius}"
+                );
+            }
+        }
+        assert!(checked > 190_000);
+    }
     use crate::{
         env_presets,
         species::{CorrespondenceBasis, Method, SpeciesId},
@@ -1473,7 +1627,7 @@ mod tests {
             env.proceed(Duration::from_millis(1000 / 30), &mut rng);
         }
         let bug = env.find_bug_by_id(0).unwrap();
-        let input = &bug.last_brain_log().as_ref().unwrap().input;
+        let input = bug.last_brain_log().unwrap().input;
         let gap = input.nearest_food.as_ref().unwrap().gap.unwrap();
         assert!(gap < 0.1, "{gap}");
         assert!(!bug.last_reactor_log().intake.is_empty(), "it eats");

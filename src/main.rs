@@ -72,7 +72,7 @@ struct State {
     /// Zoom of the neural net (index 0) and bio reactor (index 1) views.
     view_zooms: [ViewZoom; 2],
     selected_bug_id: Option<usize>,
-    time_speed: Float,
+    time_speed: f64,
     pause: bool,
     selected_node: Option<(usize, usize)>,
     /// Simulation steps, for measuring ticks per second.
@@ -83,7 +83,7 @@ struct State {
     environment_display_mode: EnvironmentDisplayMode,
     display_crc: bool,
     do_render: bool,
-    desired_tps: Float,
+    desired_tps: f64,
     quality_deterioration: u32,
     show_phylogeny: bool,
     phylogeny_filter: TreeFilter,
@@ -108,7 +108,7 @@ const TICK_TIME_BUDGET: Duration = Duration::from_millis(50);
 
 /// Interval of the tick timer for `tps` steps per second. Callbacks needn't match steps (several
 /// steps may run per callback), so it is kept within sensible bounds.
-fn tick_timer_interval(tps: Float) -> Duration {
+fn tick_timer_interval(tps: f64) -> Duration {
     Duration::from_secs_f64(1. / tps).clamp(Duration::from_millis(4), Duration::from_millis(33))
 }
 
@@ -250,7 +250,7 @@ struct NewCommand {
     /// Food of the same resource closer than this fraction of the average radius attracts,
     /// so it tends to merge
     #[arg(long, default_value_t = bugs_lib::physics::FOOD_ATTRACTION_RANGE)]
-    food_attraction_range: f64,
+    food_attraction_range: Float,
     /// How food attraction changes with distance within the range: inverse-square or constant
     #[arg(long, default_value_t = bugs_lib::environment::AttractionFalloff::default())]
     food_attraction_falloff: bugs_lib::environment::AttractionFalloff,
@@ -411,7 +411,7 @@ pub fn main() -> Result<(), PlatformError> {
     }
 
     let weak_timer = Rc::downgrade(&timer);
-    let set_desired_tps = move |state: &mut State, tps: Float| {
+    let set_desired_tps = move |state: &mut State, tps: f64| {
         let timer = weak_timer.upgrade().unwrap();
         timer.set_interval(tick_timer_interval(tps));
         state.desired_tps = tps;
@@ -787,7 +787,7 @@ pub fn main() -> Result<(), PlatformError> {
                         .into(),
                     );
                     // the gene grid is rebuilt only when the genes change (e.g. irradiation)
-                    let genes_key = (bug.id(), bug.crc().to_bits());
+                    let genes_key = (bug.id(), u64::from(bug.crc().to_bits()));
                     if shown_genes != Some(genes_key) {
                         shown_genes = Some(genes_key);
                         window.set_selected_bug_genes(
@@ -878,7 +878,7 @@ pub fn main() -> Result<(), PlatformError> {
 
                                 window.set_brain_canvas(brain_render_model.render(
                                     bug.brain(),
-                                    brain_log,
+                                    &brain_log,
                                     state.selected_node,
                                     state.view_zooms[0],
                                     window.get_brain_hovered().then(|| {

@@ -5,7 +5,7 @@ use bugs_lib::{
         CorrespondenceBasis, Method, Speciation, SpeciesId, SpeciesRegistry, TreeFilter, TreeNode,
     },
     time_point::TimePoint,
-    utils::pretty_duration,
+    utils::{pretty_duration, Float},
 };
 use slint::{ModelRc, VecModel};
 
@@ -20,7 +20,7 @@ const MAX_ROWS: usize = 400;
 /// Bar thickness relative to row height: alive species are thick bars, extinct ones thin lines.
 const ALIVE_THICKNESS: f32 = 0.7;
 const EXTINCT_THICKNESS: f32 = 0.2;
-const EXTINCT_ALPHA: f64 = 0.6;
+const EXTINCT_ALPHA: Float = 0.6;
 /// Longer ancestor chains are shortened in the summary.
 const MAX_LISTED_ANCESTORS: usize = 12;
 
@@ -60,7 +60,7 @@ pub(crate) fn tree<T: TimePoint>(
 
     let rows = layout.rows.max(1) as f32;
     let span = layout.time_span.max(1e-9) as f32;
-    let x = |secs: f64| secs as f32 / span;
+    let x = |secs: Float| secs as f32 / span;
 
     let connectors = layout.nodes.iter().filter_map(|node| {
         let parent_row = node.parent_row?;

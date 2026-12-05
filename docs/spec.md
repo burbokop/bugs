@@ -18,6 +18,13 @@ Performance work follows these steps:
 4. **Benchmarks first.** For every bottleneck to fix, a criterion benchmark is written (`lib/benches`) which measures it, and a baseline is saved before the fix (`cargo bench -p bugs-lib --bench bug_benchmark -- --save-baseline <name>`).
 5. **Fix**, and compare with the baseline (`-- --baseline <name>`).
 
+Whole simulation steps of a big world are measured with the headless simulator, which runs a number of steps from a save and prints the average step time (pinned to a performance core, see `lib/benches`):
+```bash
+cargo build --release -p bugs-simulator
+taskset -c 2 target/release/bugs-simulator load target/profiling/save.json --check-memory-usage false --steps 1000
+```
+`Float` is `f32` since December 2026: the 3 579 bug world went from 6.92 to 5.51 ms per step.
+
 # Features
 
 Legend:
@@ -204,6 +211,8 @@ The nearest bug search has the same problem, and it grows with population densit
 - Both ideas above apply to bugs as well. Positions stored compactly per chunk help most here, because they avoid the pointer chasing entirely; the borrow check (which skips the searching bug itself) can then run only for the few bugs within vision range.
 - `ChunkedVec` is shared by food and bugs, so the change can serve both searches. Bugs move every step, so their positions array would be updated as part of the per step re-chunking (`ChunkedVec::shuffle`).
 - Measure with the `find_nearest_bug` benchmarks too.
+
+**December 2026: positions stored separately (bugs only) and a cheaper traversal.** Bug chunks keep a copy of each bug's position (`StoredBug`), updated in the decision loop and after the physics pass. It made the dense `find_nearest_bug` benchmarks 5× faster, but real worlds barely: measured there, a search checks only 3-14 items in 1-4 chunks (vision ranges ~120-260). Their cost was per search: ring iterators, chunk distance tests, looping over every chunk position in reach, and the vision arc test (`atan2`, `asin`, angle normalization per item). These were replaced by index computed ring keys, a comparison based distance test, the occupied bits of coarse cells masked to the chunks in reach, and a vector based arc test. Positions stored separately for food are left: food searches also check only 5-9 items. Giant items (coarse cells whose items reach over a quarter of a cell, e.g. blobs of merged food with a radius of hundreds) are listed and checked on their own by searches and area queries: one global maximum extent used to widen every search and query in the world (in the 3 day world two blobs of radius 554 and 164 made each food search scan 25 coarse cells). What is left of the search cost is mostly `HashMap` lookups of coarse cells and chunks (~4-6% of a big world step with the physics queries); a slab of chunks indexed from the coarse cells would avoid the chunk lookups. The `nearest searches of all bugs` benchmark measures searches in an evolved world, but check changes with the simulator on real saves: the benchmark world's ranges cover few chunks.
 
 ### Kinematic ☑
 
