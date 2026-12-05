@@ -1143,7 +1143,9 @@ pub mod benchmark_internals {
 
     /// The physics pass of a step (motion, collisions, eating, merging).
     pub fn proceed_physics<T>(env: &mut Environment<T>, dt: crate::utils::Float) {
-        env.proceed_physics(dt)
+        env.proceed_physics(dt);
+        // as a whole step does (some work runs every few steps only)
+        env.iteration += 1;
     }
 
     /// Raw forward pass of a bug's neural net.

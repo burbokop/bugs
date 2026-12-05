@@ -105,6 +105,12 @@ impl RawChunkIndex {
         dx * dx + dy * dy
     }
 
+    /// The bit of this chunk in [`CoarseCell::occupied`] of its coarse cell.
+    #[inline]
+    fn bit(&self) -> u64 {
+        1 << (self.y.rem_euclid(COARSE) * COARSE + self.x.rem_euclid(COARSE))
+    }
+
     /// The coarse cell (see [`COARSE`]) of this chunk.
     #[inline]
     fn coarse(&self) -> RawChunkIndex {
@@ -165,6 +171,9 @@ struct CoarseCell {
     extent: Float,
     /// Union of the kinds of the items (may hold kinds of removed items).
     kinds: u32,
+    /// Bit [`RawChunkIndex::bit`] is set for every chunk of the cell holding items, so searches
+    /// skip empty chunks without looking them up.
+    occupied: u64,
 }
 
 pub(crate) struct ChunkedVec<T, const W: usize, const H: usize> {
@@ -193,13 +202,26 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         self.chunks.entry(key).or_default()
     }
 
-    /// Items added to (`delta > 0`) or removed from chunk `key`.
+    /// Items added to (`delta > 0`) or removed from chunk `key`, which `occupied` tells whether
+    /// it holds items now.
     #[inline]
-    fn count(&mut self, key: RawChunkIndex, delta: isize, extent: Float, kinds: u32) {
+    fn count(
+        &mut self,
+        key: RawChunkIndex,
+        delta: isize,
+        extent: Float,
+        kinds: u32,
+        occupied: bool,
+    ) {
         let cell = self.coarse.entry(key.coarse()).or_default();
         cell.items = (cell.items as isize + delta) as usize;
         cell.extent = cell.extent.max(extent);
         cell.kinds |= kinds;
+        if occupied {
+            cell.occupied |= key.bit();
+        } else {
+            cell.occupied &= !key.bit();
+        }
     }
 
     /// Chunks (including empty ones) overlapping `rect`, in sorted order.
@@ -267,15 +289,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         let e = self.max_extent;
         let (min_x, min_y, max_x, max_y) = (*min.x(), *min.y(), *max.x(), *max.y());
         let (a, b) = Self::key_range((min_x - e, min_y - e).into(), (max_x + e, max_y + e).into());
-        if (b.x - a.x + 1) * (b.y - a.y + 1) <= COARSE * COARSE / 4 {
-            // small areas: looking chunks up directly is cheaper than going through coarse cells
-            for y in a.y..=b.y {
-                for x in a.x..=b.x {
-                    self.visit_chunk_in_rect(x, y, min_x, min_y, max_x, max_y, &mut f);
-                }
-            }
-            return;
-        }
         let (ca, cb) = (a.coarse(), b.coarse());
         let (cw, ch) = (
             (W as isize * COARSE) as Float,
@@ -285,7 +298,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             for cx in ca.x..=cb.x {
                 // whole empty regions are skipped
                 let ck = RawChunkIndex::new(cx, cy);
-                let Some(cell) = self.coarse.get(&ck).filter(|c| c.items > 0) else {
+                let Some(cell) = self.coarse.get(&ck).filter(|c| c.occupied != 0) else {
                     continue;
                 };
                 let (x0, y0) = (cx as Float * cw, cy as Float * ch);
@@ -301,7 +314,10 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                 let xs = a.x.max(cx * COARSE)..=b.x.min(cx * COARSE + COARSE - 1);
                 for y in ys {
                     for x in xs.clone() {
-                        self.visit_chunk_in_rect(x, y, min_x, min_y, max_x, max_y, &mut f);
+                        // empty chunks aren't looked up
+                        if cell.occupied & RawChunkIndex::new(x, y).bit() != 0 {
+                            self.visit_chunk_in_rect(x, y, min_x, min_y, max_x, max_y, &mut f);
+                        }
                     }
                 }
             }
@@ -388,6 +404,9 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             cell.items += c.items.len();
             cell.extent = cell.extent.max(c.extent);
             cell.kinds |= c.kinds;
+            if !c.items.is_empty() {
+                cell.occupied |= k.bit();
+            }
         }
     }
 
@@ -401,8 +420,9 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         if let Some(c) = self.chunks.get_mut(&key) {
             if let Some(i) = c.items.iter().position(|x| !f(x)) {
                 c.items.remove(i);
+                let occupied = !c.items.is_empty();
                 self.len -= 1;
-                self.count(key, -1, 0., 0);
+                self.count(key, -1, 0., 0, occupied);
                 return true;
             }
         }
@@ -418,8 +438,9 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             let before = c.items.len();
             c.items.retain(f);
             let removed = before - c.items.len();
+            let occupied = !c.items.is_empty();
             self.len -= removed;
-            self.count(key, -(removed as isize), 0., 0);
+            self.count(key, -(removed as isize), 0., 0, occupied);
         }
     }
 
@@ -432,7 +453,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         let (extent, kinds) = (v.extent(), v.kinds());
         self.max_extent = self.max_extent.max(extent);
         self.chunk_or_insert(key).add(v);
-        self.count(key, 1, extent, kinds);
+        self.count(key, 1, extent, kinds, true);
         self.len += 1;
         key
     }
@@ -466,12 +487,11 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
 
     pub(crate) fn remove(&mut self, index: Index) -> T {
         self.len -= 1;
-        self.count(index.chunk_index, -1, 0., 0);
-        self.chunks
-            .get_mut(&index.chunk_index)
-            .unwrap()
-            .items
-            .remove(index.item_index)
+        let items = &mut self.chunks.get_mut(&index.chunk_index).unwrap().items;
+        let item = items.remove(index.item_index);
+        let occupied = !items.is_empty();
+        self.count(index.chunk_index, -1, 0., 0, occupied);
+        item
     }
 
     /// Chunks intersecting the circle, ring by ring outwards from the chunk of `position`.
@@ -561,7 +581,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                 let Some(cell) = self
                     .coarse
                     .get(&ck)
-                    .filter(|c| c.items > 0 && c.kinds & kinds != 0)
+                    .filter(|c| c.occupied != 0 && c.kinds & kinds != 0)
                 else {
                     continue;
                 };
@@ -577,7 +597,10 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                 for y in a.y.max(ck.y * COARSE)..=b.y.min(ck.y * COARSE + COARSE - 1) {
                     for x in a.x.max(ck.x * COARSE)..=b.x.min(ck.x * COARSE + COARSE - 1) {
                         let k = RawChunkIndex::new(x, y);
-                        if chunk_may_be_closer(&k, cell.extent, best_distance) {
+                        // empty chunks aren't looked up
+                        if cell.occupied & k.bit() != 0
+                            && chunk_may_be_closer(&k, cell.extent, best_distance)
+                        {
                             if let Some(c) = self.chunks.get(&k).filter(|c| c.kinds & kinds != 0) {
                                 if chunk_may_be_closer(&k, c.extent, best_distance) {
                                     visit(&c.items, &mut best, &mut best_distance);
@@ -640,11 +663,12 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                 i += 1;
             }
         }
-        self.count(key, -(moved.len() as isize), 0., 0);
+        let occupied = !items.is_empty();
+        self.count(key, -(moved.len() as isize), 0., 0, occupied);
         for (item, new_key) in moved {
             let (extent, kinds) = (item.extent(), item.kinds());
             self.chunk_or_insert(new_key).add(item);
-            self.count(new_key, 1, extent, kinds);
+            self.count(new_key, 1, extent, kinds, true);
             moved_to(new_key);
         }
     }
@@ -938,6 +962,20 @@ mod tests {
             });
         for (k, cell) in &v.coarse {
             assert_eq!(cell.items, counted.get(k).copied().unwrap_or(0), "{k:?}");
+        }
+        // occupancy bits are exact: set for chunks holding items only
+        let mut occupied: HashMap<RawChunkIndex, u64> = HashMap::new();
+        for (k, items) in v.chunks() {
+            if !items.is_empty() {
+                *occupied.entry(k.coarse()).or_default() |= k.bit();
+            }
+        }
+        for (k, cell) in &v.coarse {
+            assert_eq!(
+                cell.occupied,
+                occupied.get(k).copied().unwrap_or(0),
+                "{k:?}"
+            );
         }
         assert_eq!(v.iter().count(), v.len());
         let items: Vec<Disk> = v.iter().cloned().collect();

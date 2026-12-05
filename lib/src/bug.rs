@@ -424,12 +424,15 @@ pub struct Bug<T> {
     signature: Signature,
     #[serde(skip)]
     crc: Float,
+    /// Boxed, like the brain log: they are big (~7 KB together) and rarely used compared to
+    /// the rest, so the bug stays small and the passes over all bugs (physics, searches) touch
+    /// fewer cache lines.
     #[serde(skip)]
-    brain: Brain,
+    brain: Box<Brain>,
     #[serde(skip)]
     phenotype: Phenotype,
     #[serde(skip)]
-    last_brain_log: Option<BrainLog>,
+    last_brain_log: Option<Box<BrainLog>>,
     #[serde(skip)]
     last_reactor_log: ReactorLog,
     position: Point<Float>,
@@ -443,6 +446,12 @@ pub struct Bug<T> {
     /// Cached, see [`Self::half_length`].
     #[serde(skip)]
     half_length: Float,
+    /// Cached, see [`Self::local_hit_shape`].
+    #[serde(skip)]
+    local_hit_shape: RoundedPolygon,
+    /// Cached, see [`Self::bounding_radius`].
+    #[serde(skip)]
+    bounding_radius: Float,
     /// Growth the cached dimensions were computed for.
     #[serde(skip)]
     dimensions_of_growth: Float,
@@ -566,7 +575,7 @@ impl<T> Bug<T> {
             crc: chromosome.genes.iter().sum(),
             chromosome,
             signature: features.signature,
-            brain: features.brain,
+            brain: Box::new(features.brain),
             phenotype: features.phenotype,
             last_brain_log: None,
             last_reactor_log: Default::default(),
@@ -576,6 +585,8 @@ impl<T> Bug<T> {
             angular_velocity: 0.,
             heading: V2::new(rotation.cos(), rotation.sin()),
             half_length: 0.,
+            local_hit_shape: RoundedPolygon::circle(V2::ZERO, 0.),
+            bounding_radius: 0.,
             dimensions_of_growth: Float::NAN,
             eat_budget: Default::default(),
             step_seconds: 0.,
@@ -623,7 +634,7 @@ impl<T> Bug<T> {
         let features = GeneticFeatures::from_chromosome(&self.chromosome);
         self.crc = self.chromosome.genes.iter().sum();
         self.signature = features.signature;
-        self.brain = features.brain;
+        self.brain = Box::new(features.brain);
         self.phenotype = features.phenotype;
         self.dimensions_of_growth = Float::NAN;
         self.refresh_dimensions();
@@ -633,8 +644,8 @@ impl<T> Bug<T> {
         &self.brain
     }
 
-    pub fn last_brain_log(&self) -> &Option<BrainLog> {
-        &self.last_brain_log
+    pub fn last_brain_log(&self) -> Option<&BrainLog> {
+        self.last_brain_log.as_deref()
     }
 
     pub fn last_reactor_log(&self) -> &ReactorLog {
@@ -702,6 +713,11 @@ impl<T> Bug<T> {
         }
         self.dimensions_of_growth = growth;
         self.half_length = (growth * *VOLUME_PER_GROWTH / self.phenotype.geometry.volume).cbrt();
+        self.local_hit_shape = self
+            .phenotype
+            .body_shape
+            .polygon(self.half_length, self.half_width());
+        self.bounding_radius = self.local_hit_shape.bounding_radius();
     }
 
     /// Area of the body's cross-section across the heading (frontal width × depth).
@@ -726,8 +742,7 @@ impl<T> Bug<T> {
 
     /// The body relative to the bug's position, facing +x.
     pub fn local_hit_shape(&self) -> RoundedPolygon {
-        self.body_shape()
-            .polygon(self.half_length(), self.half_width())
+        self.local_hit_shape
     }
 
     /// The body in world coordinates. It is both the visual border and the hit box for eating
@@ -762,12 +777,18 @@ impl<T> Bug<T> {
 
     /// Pays `cost` ATP for motion during a step of `dt` seconds. Returns the paid fraction.
     fn pay_for_motion(&mut self, cost: Float, dt: Float) -> Float {
-        let mut log = ReactorLog::default();
-        let paid = self.spend_atp(NoNeg::wrap(cost).unwrap(), &mut log);
-        // logs of the step are per second already
-        self.last_reactor_log.atp_spent += log.atp_spent / dt;
-        self.last_reactor_log.heat += log.heat / dt;
-        paid
+        if cost <= 0. {
+            return 1.;
+        }
+        let paid = self
+            .body
+            .resources
+            .take(Resource::Atp, NoNeg::wrap(cost).unwrap())
+            .unwrap();
+        // logs of the step are per second already; motion turns all its ATP into heat
+        self.last_reactor_log.atp_spent += paid / dt;
+        self.last_reactor_log.heat += paid / dt;
+        paid / cost
     }
 
     /// Moves the bug for `dt` seconds. Its muscles drive it towards the wanted speed along the
@@ -775,7 +796,8 @@ impl<T> Bug<T> {
     /// depends on the body geometry: forward drag on the front, sideways drag on the sides.
     /// The thrust is limited by the size. The work of thrust and torque is paid with ATP (less
     /// ATP, less force).
-    pub(crate) fn integrate(&mut self, dt: Float) {
+    /// Returns the mass the step was computed with.
+    pub(crate) fn integrate(&mut self, dt: Float) -> Float {
         let mass = self.mass();
         let l = self.half_length();
         let g = self.phenotype.geometry;
@@ -784,7 +806,7 @@ impl<T> Bug<T> {
             physics::BODY_DRAG * g.side_drag * l,
         );
         if forward_drag <= 0. || side_drag <= 0. {
-            return;
+            return mass;
         }
 
         /* along the heading and sideways */
@@ -817,7 +839,7 @@ impl<T> Bug<T> {
         let inertia = mass * g.gyration_radius_sqr * l * l;
         let drag = physics::BODY_DRAG * g.rotation_drag * l * l * l;
         if drag <= 0. {
-            return;
+            return mass;
         }
         let rotation = physics::Relaxation::new(drag / inertia, dt);
         let w0 = self.angular_velocity;
@@ -843,6 +865,7 @@ impl<T> Bug<T> {
             self.rotation += DeltaAngle::from_radians(turn);
             self.heading = V2::new(self.rotation.cos(), self.rotation.sin());
         }
+        mass
     }
 
     /// Changes the velocity by `dv`.
@@ -989,7 +1012,7 @@ impl<T> Bug<T> {
 
     /// Radius around the position containing the whole body.
     pub fn bounding_radius(&self) -> Float {
-        self.local_hit_shape().bounding_radius()
+        self.bounding_radius
     }
 
     /// Whether this bug can see and eat `food`.
@@ -1517,11 +1540,16 @@ impl<T> Bug<T> {
         }
         self.last_reactor_log = log;
 
-        self.last_brain_log = Some(BrainLog {
+        let log = BrainLog {
             input: brain_input,
             output: brain_output,
             activations,
-        });
+        };
+        // the allocation is reused: the log changes every step
+        match &mut self.last_brain_log {
+            Some(b) => **b = log,
+            None => self.last_brain_log = Some(Box::new(log)),
+        }
 
         if self.body.growth < self.min_growth() {
             requests.push(EnvironmentRequest::Suicide);
