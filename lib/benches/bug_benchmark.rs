@@ -691,3 +691,9 @@ criterion_main!(benches);
 // whole steps (bugs-simulator load --steps N):
 //   3 579 bug world (1000 steps)  4.67 ms -> 3.94 ms
 //   3 day world (5000 steps)      1.469 ms -> 1.083 ms (runs differ since the arc test)
+
+// #12 giant items (two merged food blobs of radius 554 and 164 in the 3 day world, all other
+// food <= 16) searched on their own instead of widening every search and area query
+// whole steps (bugs-simulator load --steps N), identical results:
+//   3 day world (5000 steps)      1.070 ms -> 1.002 ms (searches) -> 0.906 ms (area queries)
+//   3 579 bug world (1000 steps)  unchanged (largest food radius 56, no giants)
