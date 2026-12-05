@@ -3,7 +3,7 @@ mod physics_pass;
 use crate::utils::float_consts::PI;
 
 use std::{
-    cell::{Ref, RefCell, RefMut},
+    cell::{Cell, Ref, RefCell, RefMut},
     collections::BTreeSet,
     ops::Deref,
     rc::Rc,
@@ -577,7 +577,62 @@ pub const FOOD_CHUNK_SIZE: usize = 64;
 pub const BUG_CHUNK_SIZE: usize = 256;
 
 type FoodChunkedVec = ChunkedVec<Food, FOOD_CHUNK_SIZE, FOOD_CHUNK_SIZE>;
-type BugsChunkedVec<T> = ChunkedVec<Rc<RefCell<Bug<T>>>, BUG_CHUNK_SIZE, BUG_CHUNK_SIZE>;
+type BugsChunkedVec<T> = ChunkedVec<StoredBug<T>, BUG_CHUNK_SIZE, BUG_CHUNK_SIZE>;
+
+/// A bug in the bug chunks: the bug and a copy of its position.
+///
+/// Searches read the positions of many bugs: every bug in the chunks around the searcher, for
+/// every bug, every step. Read through the `Rc`, each one is a cache miss (a bug is a separate,
+/// big allocation) and a borrow check, while the copies lie next to each other in the chunk.
+/// The copy must be updated whenever the bug moves: in the decision loop right after the bug's
+/// own motion, and after the physics pass (collisions).
+pub struct StoredBug<T> {
+    position: Cell<Point<Float>>,
+    bug: Rc<RefCell<Bug<T>>>,
+}
+
+impl<T> StoredBug<T> {
+    fn new(bug: Rc<RefCell<Bug<T>>>) -> Self {
+        let position = Cell::new(bug.borrow().position());
+        Self { position, bug }
+    }
+
+    pub fn bug(&self) -> &Rc<RefCell<Bug<T>>> {
+        &self.bug
+    }
+
+    /// Updates the copy of the position: `position` must be the bug's current one.
+    fn sync_position(&self, position: Point<Float>) {
+        self.position.set(position);
+    }
+}
+
+impl<T> Deref for StoredBug<T> {
+    type Target = Rc<RefCell<Bug<T>>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bug
+    }
+}
+
+impl<T> Position for StoredBug<T> {
+    fn position(&self) -> Point<Float> {
+        self.position.get()
+    }
+}
+
+/// Saved as the bug alone (the format of saves doesn't change).
+impl<T: Serialize> Serialize for StoredBug<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.bug.serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for StoredBug<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Rc::<RefCell<Bug<T>>>::deserialize(deserializer).map(Self::new)
+    }
+}
 
 #[derive(Serialize)]
 pub struct Environment<T> {
@@ -840,9 +895,11 @@ impl<T> Environment<T> {
                 .any(|r| matches!(r, EnvironmentRequest::Suicide));
             if !dies {
                 bug_movers.push(b, &mut bug, Some(dt.as_secs_f64() as Float), stored_in);
+                // bugs deciding later see it where it moved
+                b.sync_position(bug.position());
             }
             drop(bug);
-            requesters.push((Requester::Bug(b.clone()), buffer.len()));
+            requesters.push((Requester::Bug(b.bug().clone()), buffer.len()));
         }
         let mut newborns = Vec::new();
 
@@ -975,9 +1032,10 @@ impl<T> Environment<T> {
             position,
             range,
             u32::MAX,
-            // `try_borrow` skips the bug that is searching (mutably borrowed). Bugs are seen by
-            // their centers (bug chunks don't track how far bugs reach).
-            |x| x.try_borrow().ok().map(|other| (other.position(), 0.)),
+            // Bugs are seen by their centers (bug chunks don't track how far bugs reach). The
+            // copies of positions are checked first, so only bugs closer than the best one so
+            // far are borrowed; `try_borrow` skips the bug that is searching (mutably borrowed).
+            |x| Some((x.position(), 0.)),
             |x| {
                 x.try_borrow()
                     .ok()
@@ -1065,7 +1123,7 @@ impl<T> Environment<T> {
     fn push_bug(&mut self, bug: Bug<T>) -> Rc<RefCell<Bug<T>>> {
         self.speciation.register_birth(bug.species());
         let rc = Rc::new(RefCell::new(bug));
-        self.bugs.push(rc.clone());
+        self.bugs.push(StoredBug::new(rc.clone()));
         rc
     }
 
@@ -1102,16 +1160,14 @@ impl<T> Environment<T> {
         })
     }
 
-    pub fn bug_chunks<'a>(
-        &'a self,
-    ) -> impl Iterator<Item = (ChunkIndex, &'a [Rc<RefCell<Bug<T>>>])> + 'a {
+    pub fn bug_chunks<'a>(&'a self) -> impl Iterator<Item = (ChunkIndex, &'a [StoredBug<T>])> + 'a {
         self.bugs.chunks()
     }
 
     pub fn bug_chunks_in_area<'a>(
         &'a self,
         rect: Rect<Float>,
-    ) -> impl Iterator<Item = (ChunkIndex, &'a [Rc<RefCell<Bug<T>>>])> + 'a {
+    ) -> impl Iterator<Item = (ChunkIndex, &'a [StoredBug<T>])> + 'a {
         self.bugs.chunks_in_area(rect)
     }
 
@@ -1220,7 +1276,10 @@ pub mod benchmark_internals {
     use super::Environment;
 
     pub fn find_bug_by_id<T>(env: &Environment<T>, id: usize) -> Option<Rc<RefCell<Bug<T>>>> {
-        env.bugs.iter().find(|b| b.borrow().id() == id).cloned()
+        env.bugs
+            .iter()
+            .find(|b| b.borrow().id() == id)
+            .map(|b| b.bug().clone())
     }
 
     /// The physics pass of a step (motion, collisions, eating, merging).
