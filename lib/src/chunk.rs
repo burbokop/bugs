@@ -282,11 +282,26 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     /// Calls `f` for every item which may reach into the rectangle from `min` to `max` (its
     /// chunk, extended by the extent of its items, overlaps the rectangle).
     #[inline]
-    pub(crate) fn for_each_in_rect<F>(&self, min: Point<Float>, max: Point<Float>, mut f: F)
+    pub(crate) fn for_each_in_rect<F>(&self, min: Point<Float>, max: Point<Float>, f: F)
     where
         F: FnMut(Index, &T),
     {
-        let e = self.max_extent;
+        self.for_each_in_rect_scaled(min, max, 1., f)
+    }
+
+    /// [`Self::for_each_in_rect`] with item extents multiplied by `extent_scale` (items which
+    /// act further than their extent, in proportion to it).
+    #[inline]
+    pub(crate) fn for_each_in_rect_scaled<F>(
+        &self,
+        min: Point<Float>,
+        max: Point<Float>,
+        extent_scale: Float,
+        mut f: F,
+    ) where
+        F: FnMut(Index, &T),
+    {
+        let e = self.max_extent * extent_scale;
         let (min_x, min_y, max_x, max_y) = (*min.x(), *min.y(), *max.x(), *max.y());
         let (a, b) = Self::key_range((min_x - e, min_y - e).into(), (max_x + e, max_y + e).into());
         let (ca, cb) = (a.coarse(), b.coarse());
@@ -302,7 +317,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                     continue;
                 };
                 let (x0, y0) = (cx as Float * cw, cy as Float * ch);
-                let ce = cell.extent;
+                let ce = cell.extent * extent_scale;
                 if x0 - ce > max_x
                     || x0 + cw + ce < min_x
                     || y0 - ce > max_y
@@ -316,7 +331,16 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                     for x in xs.clone() {
                         // empty chunks aren't looked up
                         if cell.occupied & RawChunkIndex::new(x, y).bit() != 0 {
-                            self.visit_chunk_in_rect(x, y, min_x, min_y, max_x, max_y, &mut f);
+                            self.visit_chunk_in_rect(
+                                x,
+                                y,
+                                min_x,
+                                min_y,
+                                max_x,
+                                max_y,
+                                extent_scale,
+                                &mut f,
+                            );
                         }
                     }
                 }
@@ -335,6 +359,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         min_y: Float,
         max_x: Float,
         max_y: Float,
+        extent_scale: Float,
         f: &mut F,
     ) where
         F: FnMut(Index, &T),
@@ -345,7 +370,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         };
         let (x0, x1) = (x as Float * W as Float, (x + 1) as Float * W as Float);
         let (y0, y1) = (y as Float * H as Float, (y + 1) as Float * H as Float);
-        let ce = chunk.extent;
+        let ce = chunk.extent * extent_scale;
         if x0 - ce > max_x || x1 + ce < min_x || y0 - ce > max_y || y1 + ce < min_y {
             return;
         }
@@ -371,11 +396,6 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     /// Items of chunk `key`. If an item's extent grows, call [`Self::grow_extent`].
     pub(crate) fn chunk_mut(&mut self, key: RawChunkIndex) -> Option<&mut [T]> {
         self.chunks.get_mut(&key).map(|c| c.items.as_mut_slice())
-    }
-
-    /// Upper bound of the extent of all items.
-    pub(crate) fn max_extent(&self) -> Float {
-        self.max_extent
     }
 
     /// Must be called when an item of chunk `key` grows to `extent`.
@@ -722,9 +742,18 @@ impl<T, const W: usize, const H: usize> std::ops::IndexMut<Index> for ChunkedVec
 impl<T: Position, const W: usize, const H: usize> FromIterator<T> for ChunkedVec<T, W, H> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         let mut result = Self::default();
-        for item in iter {
-            result.push(item);
+        for v in iter {
+            // as `push` does, but the chunk order is sorted once at the end (items in random
+            // order would insert most new chunks into the middle of it)
+            let key = RawChunkIndex::from_position::<W, H>(v.position());
+            let (extent, kinds) = (v.extent(), v.kinds());
+            result.max_extent = result.max_extent.max(extent);
+            result.chunks.entry(key).or_default().add(v);
+            result.count(key, 1, extent, kinds, true);
+            result.len += 1;
         }
+        result.order = result.chunks.keys().copied().collect();
+        result.order.sort_unstable();
         result
     }
 }
@@ -811,6 +840,32 @@ mod tests {
     impl Position for &Item {
         fn position(&self) -> Point<Float> {
             (self.0, self.1).into()
+        }
+    }
+
+    #[test]
+    fn collecting_builds_the_same_index_as_pushing() {
+        let mut rng = Pcg64::seed_from_u64(7);
+        let items: Vec<Item> = (0..2000)
+            .map(|_| {
+                Item(
+                    rng.random_range(-2000. ..2000.),
+                    rng.random_range(-2000. ..2000.),
+                )
+            })
+            .collect();
+        let collected: ChunkedVec<Item, 64, 64> = items.iter().cloned().collect();
+        let mut pushed = ChunkedVec::<Item, 64, 64>::default();
+        for item in items {
+            pushed.push(item);
+        }
+        assert_eq!(collected.order, pushed.order);
+        assert!(collected.order.is_sorted());
+        assert_eq!(collected.len(), pushed.len());
+        assert_eq!(collected.coarse.len(), pushed.coarse.len());
+        for (k, cell) in &pushed.coarse {
+            assert_eq!(collected.coarse[k].occupied, cell.occupied);
+            assert_eq!(collected.coarse[k].items, cell.items);
         }
     }
 

@@ -8,7 +8,7 @@ use std::{
 use bugs_lib::{
     env_presets,
     environment::{
-        benchmark_internals, BugCreateInfo, Environment, FoodCreateInfo, SeededEnvironment,
+        benchmark_internals, BugCreateInfo, Environment, FoodCreateInfo, Rules, SeededEnvironment,
     },
     math::{noneg_float, Angle},
     resources::Resource,
@@ -436,6 +436,81 @@ fn physics_pass(c: &mut Criterion) {
     });
 }
 
+/// The fixed world with a wide food attraction range (8 times the average radius), and some big
+/// blobs as in long runs: many items are pulled at once, and awake crumbs look far for resting
+/// blobs.
+fn physics_pass_wide_attraction(c: &mut Criterion) {
+    let mut rng: Pcg64 = Seeder::from(&[0xf4]).into_rng();
+    let mut food =
+        FoodCreateInfo::generate_vec(&mut rng, -400. ..400., -400. ..400., 0. ..1., 16384);
+    for _ in 0..20 {
+        food.push(FoodCreateInfo::hydrocarbon(
+            (
+                rng.random_range(-400. ..400.),
+                rng.random_range(-400. ..400.),
+            )
+                .into(),
+            noneg_float(rng.random_range(50. ..500.)),
+        ));
+    }
+    let bugs = BugCreateInfo::generate_vec(
+        &mut rng,
+        -1. ..1.,
+        -400. ..400.,
+        -400. ..400.,
+        0. ..(PI * 2.),
+        400,
+    );
+    let mut environment = Environment::new(StaticTimePoint::default(), food, vec![], bugs);
+    environment.set_rules(Rules {
+        food_attraction_range: 8.,
+        ..Default::default()
+    });
+    let mut warm_up: Pcg64 = Seeder::from(&[0xf3]).into_rng();
+    for _ in 0..150 {
+        environment.proceed(Duration::from_millis(1000 / 30), &mut warm_up);
+    }
+    let snapshot = serde_json::to_string(&environment).unwrap();
+    c.bench_function("physics pass x30 (wide attraction)", |b| {
+        b.iter_batched_ref(
+            || serde_json::from_str::<Environment<StaticTimePoint>>(&snapshot).unwrap(),
+            |env| {
+                for _ in 0..30 {
+                    benchmark_internals::proceed_physics(env, 1. / 30.);
+                }
+            },
+            BatchSize::LargeInput,
+        )
+    });
+}
+
+/// Creating a big world from randomly placed food (presets, benchmarks): chunks arrive in
+/// random order.
+fn create_world(c: &mut Criterion) {
+    let mut rng: Pcg64 = Seeder::from(&[0xf2]).into_rng();
+    let food = FoodCreateInfo::generate_vec(
+        &mut rng,
+        -20000. ..20000.,
+        -20000. ..20000.,
+        0. ..1.,
+        130_000,
+    );
+    c.bench_function("create world (130 000 food items)", |b| {
+        b.iter_batched(
+            || food.clone(),
+            |food| {
+                black_box(Environment::new(
+                    StaticTimePoint::default(),
+                    food,
+                    vec![],
+                    vec![],
+                ))
+            },
+            BatchSize::LargeInput,
+        )
+    });
+}
+
 /// A big sparse world, like a long nested rects run: 3000 bugs and 130 000 food items spread
 /// over 40 000 × 40 000 (most chunks within reach of a bug are empty).
 fn sparse_world() -> Environment<StaticTimePoint> {
@@ -507,6 +582,8 @@ criterion_group!(
     sparse_world_benchmarks,
     find_nearest_food_mostly_inedible,
     physics_pass,
+    physics_pass_wide_attraction,
+    create_world,
     find_nearest_food_giant,
     find_nearest_food_long_sight,
     iterate_bugs,
