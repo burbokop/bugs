@@ -682,3 +682,12 @@ criterion_main!(benches);
 // whole steps of the 3 579 bug world (bugs-simulator load --steps 1000):
 //   f64 6.20 ms -> f32 4.85 ms -> brain log on demand 4.72 ms -> input-major weights 4.65 ms
 //   (brains of a big world are mostly out of cache, so the faster arithmetic gains little there)
+
+// #11 nearest searches: StoredBug position copies, cheaper chunk traversal (distance test, ring
+// keys by index, occupied bits in reach), vision arc test with vectors, pinned to a P core
+// find_nearest_bug (big)               [1.80 µs]   (before: 9.14 µs)
+// nearest searches of all bugs         [39.0 µs]   (before: 70.8 µs; 35.6 µs after the ring keys:
+//   this world's ranges cover few chunks, so the occupied bits and the lazy cone cost a little)
+// whole steps (bugs-simulator load --steps N):
+//   3 579 bug world (1000 steps)  4.67 ms -> 3.94 ms
+//   3 day world (5000 steps)      1.469 ms -> 1.083 ms (runs differ since the arc test)
