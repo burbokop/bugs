@@ -334,8 +334,8 @@ pub(crate) struct VerboseOutput {
     pub activations: Activations,
 }
 
-impl From<Input> for [Float; INPUT_SIZE] {
-    fn from(value: Input) -> Self {
+impl From<&Input> for [Float; INPUT_SIZE] {
+    fn from(value: &Input) -> Self {
         let mut r = [0.; INPUT_SIZE];
         r[input::TOTAL_FILL] = fraction(value.resources.total(), value.capacity);
         for (resource, amount) in value.resources.iter() {
@@ -447,7 +447,7 @@ impl Brain {
         }
     }
 
-    pub(crate) fn proceed(&self, input: Input) -> Output {
+    pub(crate) fn proceed(&self, input: &Input) -> Output {
         self.net.proceed(&input.into(), fast_fake_sigmoid).into()
     }
 
@@ -457,7 +457,7 @@ impl Brain {
         std::array::from_fn(|i| out[i])
     }
 
-    pub(crate) fn proceed_verbosely(&self, input: Input) -> VerboseOutput {
+    pub(crate) fn proceed_verbosely(&self, input: &Input) -> VerboseOutput {
         let i = input.into();
         let (r0, r1) = self.net.proceed_verbosely(&i, fast_fake_sigmoid);
         VerboseOutput {

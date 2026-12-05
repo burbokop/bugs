@@ -1474,7 +1474,7 @@ mod tests {
             env.proceed(Duration::from_millis(1000 / 30), &mut rng);
         }
         let bug = env.find_bug_by_id(0).unwrap();
-        let input = &bug.last_brain_log().as_ref().unwrap().input;
+        let input = bug.last_brain_log().unwrap().input;
         let gap = input.nearest_food.as_ref().unwrap().gap.unwrap();
         assert!(gap < 0.1, "{gap}");
         assert!(!bug.last_reactor_log().intake.is_empty(), "it eats");
