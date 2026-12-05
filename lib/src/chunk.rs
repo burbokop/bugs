@@ -60,6 +60,18 @@ impl<T> Chunk<T> {
     }
 }
 
+/// `v.floor() as isize` without calling `floor`: the baseline x86-64 target has no rounding
+/// instruction, so `floor` is a library call, and chunk keys are computed all the time.
+#[inline(always)]
+fn floor_to_isize(v: Float) -> isize {
+    let t = v as isize;
+    if (t as Float) > v {
+        t - 1
+    } else {
+        t
+    }
+}
+
 /// Coordinates of a chunk: the chunk `(x, y)` covers `x * W..(x + 1) * W` and
 /// `y * H..(y + 1) * H`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -86,8 +98,8 @@ impl RawChunkIndex {
 
     fn from_position<const W: usize, const H: usize>(position: Point<Float>) -> Self {
         Self {
-            x: (position.x() / W as Float).floor() as isize,
-            y: (position.y() / H as Float).floor() as isize,
+            x: floor_to_isize(position.x() / W as Float),
+            y: floor_to_isize(position.y() / H as Float),
         }
     }
 
@@ -600,17 +612,24 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                     (position.x() - reach, position.y() - reach).into(),
                     (position.x() + reach, position.y() + reach).into(),
                 );
-                for y in a.y.max(ck.y * COARSE)..=b.y.min(ck.y * COARSE + COARSE - 1) {
-                    for x in a.x.max(ck.x * COARSE)..=b.x.min(ck.x * COARSE + COARSE - 1) {
-                        let k = RawChunkIndex::new(x, y);
-                        // empty chunks aren't looked up
-                        if cell.occupied & k.bit() != 0
-                            && chunk_may_be_closer(&k, cell.extent, best_distance)
-                        {
-                            if let Some(c) = self.chunks.get(&k).filter(|c| c.kinds & kinds != 0) {
-                                if chunk_may_be_closer(&k, c.extent, best_distance) {
-                                    visit(&c.items, &mut best, &mut best_distance);
-                                }
+                let (x0, y0) = (ck.x * COARSE, ck.y * COARSE);
+                let in_reach = cell_mask(
+                    (a.x - x0).max(0),
+                    (b.x - x0).min(COARSE - 1),
+                    (a.y - y0).max(0),
+                    (b.y - y0).min(COARSE - 1),
+                );
+                // occupied chunks within reach only, row by row, left to right (empty chunks
+                // aren't looked up, nor even looped over)
+                let mut bits = cell.occupied & in_reach;
+                while bits != 0 {
+                    let bit = bits.trailing_zeros() as isize;
+                    bits &= bits - 1;
+                    let k = RawChunkIndex::new(x0 + bit % COARSE, y0 + bit / COARSE);
+                    if chunk_may_be_closer(&k, cell.extent, best_distance) {
+                        if let Some(c) = self.chunks.get(&k).filter(|c| c.kinds & kinds != 0) {
+                            if chunk_may_be_closer(&k, c.extent, best_distance) {
+                                visit(&c.items, &mut best, &mut best_distance);
                             }
                         }
                     }
@@ -714,6 +733,20 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         self.order.retain(|k| chunks.contains_key(k));
         self.coarse.retain(|_, c| c.items > 0);
     }
+}
+
+/// Bits (see [`RawChunkIndex::bit`]) of the chunks of a coarse cell with local coordinates
+/// `x0..=x1`, `y0..=y1` (empty if a range is empty).
+#[inline]
+fn cell_mask(x0: isize, x1: isize, y0: isize, y1: isize) -> u64 {
+    if x0 > x1 || y0 > y1 {
+        return 0;
+    }
+    const _: () = assert!(COARSE == 8, "one byte per row of chunks");
+    let row = ((1u64 << (x1 - x0 + 1)) - 1) << x0;
+    // the lowest bit of rows y0..=y1; multiplying copies `row` (a byte) into each of them
+    let rows = (0x0101_0101_0101_0101u64 >> (8 * (7 - (y1 - y0)))) << (8 * y0);
+    row * rows
 }
 
 /// Number of keys in the square ring of chunks at Chebyshev distance `ring` (see [`ring_key`]).
@@ -935,6 +968,35 @@ mod tests {
                 reference(c, ring),
                 "{ring}"
             );
+        }
+    }
+
+    #[test]
+    fn cell_mask_selects_the_range() {
+        for (x0, x1, y0, y1) in [
+            (0, 7, 0, 7),
+            (2, 5, 1, 3),
+            (3, 3, 6, 6),
+            (5, 4, 0, 7),
+            (0, 7, 7, 6),
+        ] {
+            let mut expected = 0u64;
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    expected |= RawChunkIndex::new(x, y).bit();
+                }
+            }
+            assert_eq!(cell_mask(x0, x1, y0, y1), expected, "{x0} {x1} {y0} {y1}");
+        }
+    }
+
+    #[test]
+    fn floor_to_isize_matches_floor() {
+        let mut v: Vec<Float> = vec![0., -0., 0.5, -0.5, 1., -1., 1.5, -1.5, 255.99, -255.99];
+        v.extend((-2000..2000).map(|i| i as Float * 0.37));
+        v.extend([1e7, -1e7, 3.4e9, -3.4e9, Float::NAN]);
+        for x in v {
+            assert_eq!(floor_to_isize(x), x.floor() as isize, "{x}");
         }
     }
 
