@@ -160,6 +160,10 @@ impl Position for Food {
     fn extent(&self) -> Float {
         self.radius.unwrap()
     }
+
+    fn kinds(&self) -> u32 {
+        1 << self.resource.index()
+    }
 }
 
 impl Position for &Food {
@@ -861,14 +865,16 @@ impl<T> Environment<T> {
         range: NoNeg<Float>,
         vision_rotation: Angle<Float>,
         vision_half_arc: DeltaAngle<NoNeg<Float>>,
+        diet_mask: u8,
         filter: impl Fn(&Food) -> bool,
     ) -> Option<(&Food, NoNeg<Float>)> {
         let vision = VisionTest::new(position, vision_rotation, vision_half_arc);
-        // food is seen by its edge: the distance is checked by the search first, then the
-        // filter, then the arc
+        // food is seen by its edge: chunks without any edible resource are skipped, then the
+        // distance is checked by the search first, then the filter, then the arc
         self.food.find_nearest_filter_map(
             position,
             range,
+            diet_mask as u32,
             |food| Some((food.position(), food.radius().unwrap())),
             |food| {
                 (filter(food) && vision.in_arc(food.position(), food.radius().unwrap()))
@@ -888,6 +894,7 @@ impl<T> Environment<T> {
         self.bugs.find_nearest_filter_map(
             position,
             range,
+            u32::MAX,
             // `try_borrow` skips the bug that is searching (mutably borrowed). Bugs are seen by
             // their centers (bug chunks don't track how far bugs reach).
             |x| x.try_borrow().ok().map(|other| (other.position(), 0.)),
@@ -1132,6 +1139,11 @@ pub mod benchmark_internals {
 
     pub fn find_bug_by_id<T>(env: &Environment<T>, id: usize) -> Option<Rc<RefCell<Bug<T>>>> {
         env.bugs.iter().find(|b| b.borrow().id() == id).cloned()
+    }
+
+    /// The physics pass of a step (motion, collisions, eating, merging).
+    pub fn proceed_physics<T>(env: &mut Environment<T>, dt: crate::utils::Float) {
+        env.proceed_physics(dt)
     }
 
     /// Raw forward pass of a bug's neural net.

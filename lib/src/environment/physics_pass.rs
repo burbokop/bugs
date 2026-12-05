@@ -12,7 +12,7 @@ use crate::{
     bug::{Bug, DrainLink},
     chunk::{Index, RawChunkIndex},
     physics,
-    shape::{separation, RoundedPolygon, V2},
+    shape::{point_separation, separation, RoundedPolygon, V2},
     utils::Float,
 };
 
@@ -217,6 +217,7 @@ impl<T> Environment<T> {
         // movers with sleeping food around them
         for (i, m) in movers.iter().enumerate() {
             let r = m.bound;
+            let is_bug = matches!(m.obj, Obj::Bug(_));
             self.food.for_each_in_rect(
                 (m.center.x - r, m.center.y - r).into(),
                 (m.center.x + r, m.center.y + r).into(),
@@ -224,11 +225,22 @@ impl<T> Environment<T> {
                     if food.awake {
                         return;
                     }
-                    let reach =
-                        m.bound + food.radius().unwrap() * (1. + physics::FOOD_ATTRACTION_RANGE);
-                    if (m.center - V2::from(food.position)).len_sqr() <= reach * reach {
-                        pairs.push((Side::Mover(i), Side::Food(index)));
+                    let radius = food.radius().unwrap();
+                    let reach = m.bound + radius * (1. + physics::FOOD_ATTRACTION_RANGE);
+                    let center = V2::from(food.position);
+                    if (m.center - center).len_sqr() > reach * reach {
+                        return;
                     }
+                    // a bug and food only interact if the food touches its hit box (most food
+                    // near a bug doesn't): checking here spares resolving them
+                    if is_bug
+                        && point_separation(&m.shape, center, V2::new(1., 0.))
+                            .distance(m.shape.radius + m.hit_margin, radius)
+                            > 0.
+                    {
+                        return;
+                    }
+                    pairs.push((Side::Mover(i), Side::Food(index)));
                 },
             );
         }

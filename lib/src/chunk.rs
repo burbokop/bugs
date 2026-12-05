@@ -22,12 +22,20 @@ pub(crate) trait Position {
     fn extent(&self) -> Float {
         0.
     }
+
+    /// Kinds of the item as bits (e.g. the resource of food). Chunks keep the union of the kinds
+    /// of their items, so searches skip chunks with no item of the kinds they look for.
+    fn kinds(&self) -> u32 {
+        u32::MAX
+    }
 }
 
 pub(crate) struct Chunk<T> {
     items: Vec<T>,
     /// Upper bound of the extent of the items.
     extent: Float,
+    /// Union of the kinds of the items (may hold kinds of removed items).
+    kinds: u32,
 }
 
 impl<T> Default for Chunk<T> {
@@ -35,6 +43,7 @@ impl<T> Default for Chunk<T> {
         Self {
             items: Vec::new(),
             extent: 0.,
+            kinds: 0,
         }
     }
 }
@@ -46,6 +55,7 @@ impl<T> Chunk<T> {
         T: Position,
     {
         self.extent = self.extent.max(item.extent());
+        self.kinds |= item.kinds();
         self.items.push(item);
     }
 }
@@ -153,6 +163,8 @@ struct CoarseCell {
     items: usize,
     /// Upper bound of the extent of the items.
     extent: Float,
+    /// Union of the kinds of the items (may hold kinds of removed items).
+    kinds: u32,
 }
 
 pub(crate) struct ChunkedVec<T, const W: usize, const H: usize> {
@@ -183,10 +195,11 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
 
     /// Items added to (`delta > 0`) or removed from chunk `key`.
     #[inline]
-    fn count(&mut self, key: RawChunkIndex, delta: isize, extent: Float) {
+    fn count(&mut self, key: RawChunkIndex, delta: isize, extent: Float, kinds: u32) {
         let cell = self.coarse.entry(key.coarse()).or_default();
         cell.items = (cell.items as isize + delta) as usize;
         cell.extent = cell.extent.max(extent);
+        cell.kinds |= kinds;
     }
 
     /// Chunks (including empty ones) overlapping `rect`, in sorted order.
@@ -360,7 +373,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         self.max_extent = self.max_extent.max(extent);
     }
 
-    /// Recomputes extents (they only grow otherwise) and coarse cells from scratch.
+    /// Recomputes extents and kinds (they only grow otherwise) and coarse cells from scratch.
     pub(crate) fn refresh_extents(&mut self)
     where
         T: Position,
@@ -369,10 +382,12 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         self.coarse.clear();
         for (k, c) in self.chunks.iter_mut() {
             c.extent = c.items.iter().map(|i| i.extent()).fold(0., Float::max);
+            c.kinds = c.items.iter().fold(0, |kinds, i| kinds | i.kinds());
             self.max_extent = self.max_extent.max(c.extent);
             let cell = self.coarse.entry(k.coarse()).or_default();
             cell.items += c.items.len();
             cell.extent = cell.extent.max(c.extent);
+            cell.kinds |= c.kinds;
         }
     }
 
@@ -387,7 +402,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             if let Some(i) = c.items.iter().position(|x| !f(x)) {
                 c.items.remove(i);
                 self.len -= 1;
-                self.count(key, -1, 0.);
+                self.count(key, -1, 0., 0);
                 return true;
             }
         }
@@ -404,7 +419,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
             c.items.retain(f);
             let removed = before - c.items.len();
             self.len -= removed;
-            self.count(key, -(removed as isize), 0.);
+            self.count(key, -(removed as isize), 0., 0);
         }
     }
 
@@ -414,10 +429,10 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
         T: Position,
     {
         let key = RawChunkIndex::from_position::<W, H>(v.position());
-        let extent = v.extent();
+        let (extent, kinds) = (v.extent(), v.kinds());
         self.max_extent = self.max_extent.max(extent);
         self.chunk_or_insert(key).add(v);
-        self.count(key, 1, extent);
+        self.count(key, 1, extent, kinds);
         self.len += 1;
         key
     }
@@ -451,7 +466,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
 
     pub(crate) fn remove(&mut self, index: Index) -> T {
         self.len -= 1;
-        self.count(index.chunk_index, -1, 0.);
+        self.count(index.chunk_index, -1, 0., 0);
         self.chunks
             .get_mut(&index.chunk_index)
             .unwrap()
@@ -476,12 +491,14 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
     /// to `Some`, with the distance to its edge (0 if `position` is inside it). `pos` gives the
     /// center and the radius of an item (`None` skips it); it is checked first, so `f` (which may
     /// be expensive) only runs for items closer than the best one found so far. Items must not
-    /// be larger than their [`Position::extent`].
+    /// be larger than their [`Position::extent`]. Only items of one of `kinds` (see
+    /// [`Position::kinds`]) can be found: chunks with none of them are skipped.
     /// Exact: chunks are searched ring by ring until no closer item can exist.
     pub(crate) fn find_nearest_filter_map<'a, B, P, F>(
         &'a self,
         position: Point<Float>,
         range: NoNeg<Float>,
+        kinds: u32,
         mut pos: P,
         mut f: F,
     ) -> Option<(B, NoNeg<Float>)>
@@ -541,7 +558,11 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                 if !coarse_may_be_closer(&ck, self.max_extent, best_distance) {
                     continue;
                 }
-                let Some(cell) = self.coarse.get(&ck).filter(|c| c.items > 0) else {
+                let Some(cell) = self
+                    .coarse
+                    .get(&ck)
+                    .filter(|c| c.items > 0 && c.kinds & kinds != 0)
+                else {
                     continue;
                 };
                 if !coarse_may_be_closer(&ck, cell.extent, best_distance) {
@@ -557,7 +578,7 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                     for x in a.x.max(ck.x * COARSE)..=b.x.min(ck.x * COARSE + COARSE - 1) {
                         let k = RawChunkIndex::new(x, y);
                         if chunk_may_be_closer(&k, cell.extent, best_distance) {
-                            if let Some(c) = self.chunks.get(&k) {
+                            if let Some(c) = self.chunks.get(&k).filter(|c| c.kinds & kinds != 0) {
                                 if chunk_may_be_closer(&k, c.extent, best_distance) {
                                     visit(&c.items, &mut best, &mut best_distance);
                                 }
@@ -619,11 +640,11 @@ impl<T, const W: usize, const H: usize> ChunkedVec<T, W, H> {
                 i += 1;
             }
         }
-        self.count(key, -(moved.len() as isize), 0.);
+        self.count(key, -(moved.len() as isize), 0., 0);
         for (item, new_key) in moved {
-            let extent = item.extent();
+            let (extent, kinds) = (item.extent(), item.kinds());
             self.chunk_or_insert(new_key).add(item);
-            self.count(new_key, 1, extent);
+            self.count(new_key, 1, extent, kinds);
             moved_to(new_key);
         }
     }
@@ -728,7 +749,16 @@ impl<'de, T: Deserialize<'de> + Position, const W: usize, const H: usize> Deseri
         let mut result = Self {
             chunks: chunks
                 .into_iter()
-                .map(|(k, items)| (k, Chunk { items, extent: 0. }))
+                .map(|(k, items)| {
+                    (
+                        k,
+                        Chunk {
+                            items,
+                            extent: 0.,
+                            kinds: 0,
+                        },
+                    )
+                })
                 .collect(),
             order,
             coarse: Default::default(),
@@ -809,7 +839,8 @@ mod tests {
                 .map(|i| (i, (p - i.position()).len()))
                 .filter(|(_, d)| *d < range.unwrap())
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            let found = v.find_nearest_filter_map(p, range, |i| Some((i.position(), 0.)), Some);
+            let found =
+                v.find_nearest_filter_map(p, range, u32::MAX, |i| Some((i.position(), 0.)), Some);
             assert_eq!(found.map(|(i, _)| i), expected.map(|(i, _)| i));
         }
     }
@@ -860,7 +891,8 @@ mod tests {
                 .fold(None, |best: Option<Float>, d| {
                     Some(best.map_or(d, |b| b.min(d)))
                 });
-            let found = v.find_nearest_filter_map(p, range, |d| Some((d.position(), d.2)), Some);
+            let found =
+                v.find_nearest_filter_map(p, range, u32::MAX, |d| Some((d.position(), d.2)), Some);
             assert_eq!(found.map(|(_, d)| d.unwrap()), expected);
         }
     }
@@ -924,7 +956,8 @@ mod tests {
                 .fold(None, |best: Option<Float>, d| {
                     Some(best.map_or(d, |b| b.min(d)))
                 });
-            let found = v.find_nearest_filter_map(p, range, |d| Some((d.position(), d.2)), Some);
+            let found =
+                v.find_nearest_filter_map(p, range, u32::MAX, |d| Some((d.position(), d.2)), Some);
             assert_eq!(found.map(|(_, d)| d.unwrap()), expected);
         }
         // the kept order is the sorted order
