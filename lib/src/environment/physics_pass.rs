@@ -234,8 +234,14 @@ impl<T> Environment<T> {
                 let Obj::Bug(rc) = &movers[i].obj else {
                     unreachable!("bugs come first");
                 };
-                let moved = self.bugs.relocate(from, to, |b| Rc::ptr_eq(b, rc));
+                let moved = self.bugs.relocate(from, to, |b| Rc::ptr_eq(b.bug(), rc));
                 debug_assert!(moved);
+            }
+        }
+        // collisions moved bugs: the copies of their positions follow
+        for (_, bugs) in self.bugs.chunks() {
+            for b in bugs {
+                b.sync_position(b.borrow().position());
             }
         }
 
